@@ -1,0 +1,170 @@
+"""将文档切分为结构化节点的分割器。"""
+
+import hashlib
+from typing import List, Optional
+
+from .layout_models import LayoutBlockType, LayoutDocument, LayoutPage
+from .node_models import NodeCollection, TextNode
+
+
+class StructureSplitter:
+    """基于结构将文档切分为节点。"""
+
+    def __init__(
+        self,
+        chunk_size: int = 512,
+        chunk_overlap: int = 50,
+        min_chunk_size: int = 50
+    ):
+        self.chunk_size = chunk_size
+        self.chunk_overlap = chunk_overlap
+        self.min_chunk_size = min_chunk_size
+
+    def generate_node_id(self, text: str, page_number: int, index: int) -> str:
+        """生成唯一的节点 ID。
+
+        参数:
+            text: 节点文本内容。
+            page_number: 页码。
+            index: 页内索引。
+
+        返回:
+            唯一的节点 ID 字符串。
+        """
+        content_hash = hashlib.md5(text.encode()).hexdigest()[:8]
+        return f"node_{page_number}_{index}_{content_hash}"
+
+    def split_text(self, text: str) -> List[str]:
+        """将文本切分为有重叠的块。
+
+        参数:
+            text: 待切分的文本。
+
+        返回:
+            文本块列表。
+        """
+        if len(text) <= self.chunk_size:
+            return [text] if text.strip() else []
+
+        chunks: List[str] = []
+        start = 0
+
+        while start < len(text):
+            end = start + self.chunk_size
+
+            if end < len(text):
+                # 尝试找到合适的断点
+                break_point = text.rfind("\n", start, end)
+                if break_point > start + self.min_chunk_size:
+                    end = break_point
+                else:
+                    break_point = text.rfind(" ", start, end)
+                    if break_point > start + self.min_chunk_size:
+                        end = break_point
+
+            chunk = text[start:end].strip()
+            if len(chunk) >= self.min_chunk_size:
+                chunks.append(chunk)
+
+            start = end - self.chunk_overlap if end < len(text) else end
+
+        return chunks
+
+    def create_node(
+        self,
+        text: str,
+        page_number: int,
+        index: int,
+        metadata: dict = None
+    ) -> TextNode:
+        """从文本创建文本节点。
+
+        参数:
+            text: 节点文本内容。
+            page_number: 页码。
+            index: 页内索引。
+            metadata: 可选的元数据。
+
+        返回:
+            文本节点实例。
+        """
+        node_id = self.generate_node_id(text, page_number, index)
+
+        return TextNode(
+            node_id=node_id,
+            text=text,
+            page_number=page_number,
+            metadata=metadata or {}
+        )
+
+    def split_page(self, layout_page: LayoutPage) -> List[TextNode]:
+        """将布局页面切分为节点。
+
+        参数:
+            layout_page: 待切分的布局页面对象。
+
+        返回:
+            文本节点列表。
+        """
+        nodes: List[TextNode] = []
+        current_text = ""
+        node_index = 0
+
+        for block in layout_page.blocks:
+            # 标题块开始新的章节
+            if block.block_type == LayoutBlockType.TITLE:
+                if current_text:
+                    chunks = self.split_text(current_text)
+                    for chunk in chunks:
+                        node = self.create_node(
+                            chunk,
+                            layout_page.page_number,
+                            node_index,
+                            {"block_type": "section"}
+                        )
+                        nodes.append(node)
+                        node_index += 1
+                current_text = block.text + "\n"
+            else:
+                current_text += block.text + "\n"
+
+        # 处理剩余文本
+        if current_text:
+            chunks = self.split_text(current_text)
+            for chunk in chunks:
+                node = self.create_node(
+                    chunk,
+                    layout_page.page_number,
+                    node_index,
+                    {"block_type": "content"}
+                )
+                nodes.append(node)
+                node_index += 1
+
+        return nodes
+
+    def split_document(self, document: LayoutDocument) -> NodeCollection:
+        """将整个文档切分为节点。
+
+        参数:
+            document: 待切分的布局文档对象。
+
+        返回:
+            包含所有节点的节点集合。
+        """
+        all_nodes: List[TextNode] = []
+
+        for layout_page in document.pages:
+            page_nodes = self.split_page(layout_page)
+            all_nodes.extend(page_nodes)
+
+        # 为所有节点添加来源元数据
+        for node in all_nodes:
+            node.file_path = document.file_path
+            node.file_type = document.file_type
+
+        return NodeCollection(
+            nodes=all_nodes,
+            file_path=document.file_path,
+            file_type=document.file_type
+        )
