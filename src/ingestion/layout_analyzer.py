@@ -1,10 +1,10 @@
 """文档结构识别的布局分析器。"""
 
 import re
-from typing import List, Optional
+from typing import List
 
 from .clean_models import CleanedDocument, CleanedPage
-from .layout_models import BoundingBox, LayoutBlock, LayoutBlockType, LayoutDocument, LayoutPage
+from .layout_models import LayoutBlock, LayoutBlockType, LayoutDocument, LayoutPage
 
 
 class LayoutAnalyzer:
@@ -14,11 +14,61 @@ class LayoutAnalyzer:
         self.title_patterns = [
             r"^[一二三四五六七八九十]+[、．.]",  # 中文序号
             r"^[（(][一二三四五六七八九十]+[)）]",  # 中文括号序号
-            r"^\d+[\.\、．]",  # 数字序号
             r"^第[一二三四五六七八九十\d]+[章节条款]",  # 第X章/节/条/款
             r"^Chapter\s+\d+",  # 英文章节
             r"^Section\s+\d+",  # 英文小节
+            r"^\d+(?:\.\d+)+\s+\S",  # 1.1 概述
+            r"^\d+\s+[^\s]",  # 1 概述
         ]
+        self.list_item_patterns = [
+            r"^\s*\d+[.:：、）)]\s*\S",
+            r"^\s*[a-zA-Z][.:：、）)]\s+\S",
+            r"^\s*[•·●▪\-–—]\s+\S",
+        ]
+
+    def _is_table_line(self, line: str) -> bool:
+        """检测表格行。"""
+        stripped = line.strip()
+        return "|" in stripped and stripped.count("|") >= 2
+
+    def _is_list_item(self, line: str) -> bool:
+        """检测列表或枚举行。"""
+        stripped = line.strip()
+        if not stripped or self._is_table_line(stripped):
+            return False
+
+        return any(
+            re.match(pattern, stripped, re.IGNORECASE)
+            for pattern in self.list_item_patterns
+        )
+
+    def _is_title_line(self, line: str, all_lines: List[str], idx: int) -> bool:
+        """检测标题行。"""
+        stripped = line.strip()
+        if not stripped or self._is_table_line(stripped) or self._is_list_item(stripped):
+            return False
+
+        for pattern in self.title_patterns:
+            if re.match(pattern, stripped, re.IGNORECASE):
+                return True
+
+        if len(stripped) > 50:
+            return False
+
+        prev_blank = idx == 0 or not all_lines[idx - 1].strip()
+        next_blank = idx == len(all_lines) - 1 or not all_lines[idx + 1].strip()
+        return prev_blank and next_blank
+
+    def _matches_title_pattern(self, line: str) -> bool:
+        """只基于明确标题模式检测标题。"""
+        stripped = line.strip()
+        if not stripped:
+            return False
+
+        return any(
+            re.match(pattern, stripped, re.IGNORECASE)
+            for pattern in self.title_patterns
+        )
 
     def detect_block_type(self, text: str) -> LayoutBlockType:
         """检测文本块的类型。
@@ -34,16 +84,13 @@ class LayoutAnalyzer:
         if not text:
             return LayoutBlockType.UNKNOWN
 
-        # 检查标题模式
-        for pattern in self.title_patterns:
-            if re.match(pattern, text, re.IGNORECASE):
-                return LayoutBlockType.TITLE
-
-        # 检查列表项
-        if re.match(r"^[•·\-–—]\s", text):
+        # 分类优先级: table -> list -> title -> paragraph
+        if self._is_table_line(text):
+            return LayoutBlockType.TABLE
+        if self._is_list_item(text):
             return LayoutBlockType.LIST
-        if re.match(r"^\d+[）\)]\s", text):
-            return LayoutBlockType.LIST
+        if self._matches_title_pattern(text):
+            return LayoutBlockType.TITLE
 
         # 检查代码块
         if text.startswith("```") or re.match(r"^[>\s]*[{}\[\]()]", text):
@@ -52,10 +99,6 @@ class LayoutAnalyzer:
         # 检查引用
         if text.startswith(">") or text.startswith('"') or text.startswith('"'):
             return LayoutBlockType.QUOTE
-
-        # 检查表格（简单启发式）
-        if "|" in text and text.count("|") >= 2:
-            return LayoutBlockType.TABLE
 
         # 默认为段落
         return LayoutBlockType.PARAGRAPH
@@ -72,16 +115,28 @@ class LayoutAnalyzer:
         blocks: List[LayoutBlock] = []
         lines = cleaned_page.cleaned_text.split("\n")
 
-        for line in lines:
+        for line_index, line in enumerate(lines):
             if not line.strip():
                 continue
 
-            block_type = self.detect_block_type(line)
+            stripped = line.strip()
+            if self._is_table_line(stripped):
+                block_type = LayoutBlockType.TABLE
+            elif self._is_list_item(stripped):
+                block_type = LayoutBlockType.LIST
+            elif self._is_title_line(stripped, lines, line_index):
+                block_type = LayoutBlockType.TITLE
+            else:
+                block_type = self.detect_block_type(stripped)
 
             block = LayoutBlock(
                 block_type=block_type,
-                text=line.strip(),
-                page_number=cleaned_page.page_number
+                text=stripped,
+                page_number=cleaned_page.page_number,
+                metadata={
+                    "block_id": f"page_{cleaned_page.page_number}_block_{len(blocks)}",
+                    "line_index": line_index,
+                },
             )
             blocks.append(block)
 
@@ -89,6 +144,10 @@ class LayoutAnalyzer:
             page_number=cleaned_page.page_number,
             blocks=blocks
         )
+
+    def analyze(self, document: CleanedDocument) -> LayoutDocument:
+        """文档级分析别名，兼容 Stage 2 规划中的方法命名。"""
+        return self.analyze_document(document)
 
     def analyze_document(self, document: CleanedDocument) -> LayoutDocument:
         """分析整个文档的布局。

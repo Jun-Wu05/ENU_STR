@@ -1,7 +1,7 @@
 """将文档切分为结构化节点的分割器。"""
 
 import hashlib
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from .layout_models import LayoutBlockType, LayoutDocument, LayoutPage
 from .node_models import NodeCollection, TextNode
@@ -63,10 +63,14 @@ class StructureSplitter:
                         end = break_point
 
             chunk = text[start:end].strip()
-            if len(chunk) >= self.min_chunk_size:
+            if chunk:
                 chunks.append(chunk)
 
-            start = end - self.chunk_overlap if end < len(text) else end
+            if end >= len(text):
+                break
+
+            next_start = max(start + 1, end - self.chunk_overlap)
+            start = next_start
 
         return chunks
 
@@ -75,7 +79,8 @@ class StructureSplitter:
         text: str,
         page_number: int,
         index: int,
-        metadata: dict = None
+        metadata: Optional[Dict[str, object]] = None,
+        parent_id: Optional[str] = None,
     ) -> TextNode:
         """从文本创建文本节点。
 
@@ -94,8 +99,46 @@ class StructureSplitter:
             node_id=node_id,
             text=text,
             page_number=page_number,
-            metadata=metadata or {}
+            metadata=metadata or {},
+            parent_id=parent_id,
         )
+
+    def _finalize_section(
+        self,
+        nodes: List[TextNode],
+        page_number: int,
+        node_index: int,
+        section_lines: List[str],
+        metadata: Dict[str, object],
+    ) -> int:
+        """将累积的章节内容稳定地切分为节点。"""
+        section_text = "\n".join(line for line in section_lines if line.strip()).strip()
+        if not section_text:
+            return node_index
+
+        parent_preview = (
+            metadata.get("title")
+            or metadata.get("first_block_text")
+            or section_text[:50]
+        )
+        parent_id = f"section_{page_number}_{hashlib.md5(parent_preview.encode()).hexdigest()[:8]}"
+        chunks = self.split_text(section_text)
+
+        for chunk_index, chunk in enumerate(chunks):
+            chunk_metadata = dict(metadata)
+            chunk_metadata["chunk_index"] = chunk_index
+            chunk_metadata["chunk_count_hint"] = max(1, len(chunks))
+            node = self.create_node(
+                chunk,
+                page_number,
+                node_index,
+                chunk_metadata,
+                parent_id=parent_id,
+            )
+            nodes.append(node)
+            node_index += 1
+
+        return node_index
 
     def split_page(self, layout_page: LayoutPage) -> List[TextNode]:
         """将布局页面切分为节点。
@@ -107,39 +150,58 @@ class StructureSplitter:
             文本节点列表。
         """
         nodes: List[TextNode] = []
-        current_text = ""
         node_index = 0
+        section_lines: List[str] = []
+        current_metadata: Optional[Dict[str, object]] = None
 
-        for block in layout_page.blocks:
-            # 标题块开始新的章节
+        for block_index, block in enumerate(layout_page.blocks):
             if block.block_type == LayoutBlockType.TITLE:
-                if current_text:
-                    chunks = self.split_text(current_text)
-                    for chunk in chunks:
-                        node = self.create_node(
-                            chunk,
-                            layout_page.page_number,
-                            node_index,
-                            {"block_type": "section"}
-                        )
-                        nodes.append(node)
-                        node_index += 1
-                current_text = block.text + "\n"
+                if section_lines and current_metadata is not None:
+                    node_index = self._finalize_section(
+                        nodes,
+                        layout_page.page_number,
+                        node_index,
+                        section_lines,
+                        current_metadata,
+                    )
+                section_lines = [block.text]
+                current_metadata = {
+                    "page_number": layout_page.page_number,
+                    "section_start_block_index": block_index,
+                    "title": block.text,
+                    "block_type": LayoutBlockType.TITLE.value,
+                    "block_types": [LayoutBlockType.TITLE.value],
+                    "source_block_ids": [
+                        block.metadata.get("block_id")
+                        if block.metadata else None
+                    ],
+                    "first_block_text": block.text,
+                }
             else:
-                current_text += block.text + "\n"
-
-        # 处理剩余文本
-        if current_text:
-            chunks = self.split_text(current_text)
-            for chunk in chunks:
-                node = self.create_node(
-                    chunk,
-                    layout_page.page_number,
-                    node_index,
-                    {"block_type": "content"}
+                if current_metadata is None:
+                    current_metadata = {
+                        "page_number": layout_page.page_number,
+                        "section_start_block_index": block_index,
+                        "title": None,
+                        "block_type": block.block_type.value,
+                        "block_types": [],
+                        "source_block_ids": [],
+                        "first_block_text": block.text,
+                    }
+                section_lines.append(block.text)
+                current_metadata["block_types"].append(block.block_type.value)
+                current_metadata["source_block_ids"].append(
+                    block.metadata.get("block_id") if block.metadata else None
                 )
-                nodes.append(node)
-                node_index += 1
+
+        if section_lines and current_metadata is not None:
+            node_index = self._finalize_section(
+                nodes,
+                layout_page.page_number,
+                node_index,
+                section_lines,
+                current_metadata,
+            )
 
         return nodes
 

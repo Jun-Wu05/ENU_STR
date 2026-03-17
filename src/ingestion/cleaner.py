@@ -21,6 +21,8 @@ class TextCleaner:
 
     # PDF 提取常见的噪声符号
     NOISE_SYMBOLS = ["•", "▪", "·", "●", "○", "◦", "►", "▸", "", ""]
+    PAGE_BREAK_TOKEN = "__CLEANER_PAGE_BREAK__"
+    HEADER_SCAN_LINES = 3
 
     # 页脚模式
     FOOTER_PATTERNS = [
@@ -47,7 +49,9 @@ class TextCleaner:
         返回:
             包含页面分隔符的合并文本。
         """
-        return "\n\n".join(page.text for page in parsed_doc.pages if page.text)
+        return f"\n{self.PAGE_BREAK_TOKEN}\n".join(
+            page.text for page in parsed_doc.pages
+        )
 
     # ========== 规则 2: 删除页眉 ==========
     def remove_page_headers(self, text: str, threshold: int = 2) -> str:
@@ -60,23 +64,19 @@ class TextCleaner:
         返回:
             删除页眉后的文本。
         """
-        lines = text.split("\n")
-        if len(lines) < threshold * 2:
+        pages = self._split_merged_pages(text)
+        if len(pages) < threshold:
             return text
 
-        # 查找在每个页面区域开头重复的行
-        # 寻找多次出现的模式
-        line_counts = Counter(lines)
-        header_candidates: Set[str] = set()
+        header_candidates = self._collect_repeated_header_candidates(pages, threshold)
+        if not header_candidates:
+            return text
 
-        for line, count in line_counts.items():
-            if count >= threshold and len(line.strip()) > 0:
-                # 检查是否出现在页面区域开头附近
-                header_candidates.add(line.strip())
-
-        # 删除页眉候选行
-        cleaned_lines = [line for line in lines if line.strip() not in header_candidates]
-        return "\n".join(cleaned_lines)
+        cleaned_pages = [
+            self._remove_leading_header_lines(page_text, header_candidates)
+            for page_text in pages
+        ]
+        return self._join_pages(cleaned_pages)
 
     # ========== 规则 3: 删除页脚 ==========
     def remove_page_footers(self, text: str) -> str:
@@ -151,6 +151,7 @@ class TextCleaner:
         # 统一其他常见标点
         text = text.replace(",", "，")
         text = text.replace(";", "；")
+        text = re.sub(r"：\s+", "：", text)
         return text
 
     # ========== 规则 7: 合并断裂行 ==========
@@ -287,42 +288,33 @@ class TextCleaner:
         返回:
             应用了所有清洗规则的清洗文档对象。
         """
-        # 步骤 1: 合并所有页面
-        text = self.merge_pages(document)
+        merged_text = self.merge_pages(document)
+        merged_text = self.remove_page_headers(merged_text)
 
-        # 步骤 2-3: 删除页眉和页脚
-        text = self.remove_page_headers(text)
-        text = self.remove_page_footers(text)
+        pages: List[CleanedPage] = []
+        total_removed_chars = 0
 
-        # 步骤 10: 提前标准化换行
-        text = self.normalize_line_breaks(text)
-
-        # 步骤 4: 删除空行
-        text = self.remove_empty_lines(text)
-
-        # 步骤 5: 标准化空格
-        text = self.normalize_spaces(text)
-
-        # 步骤 6: 统一标点
-        text = self.normalize_punctuation(text)
-
-        # 步骤 7: 合并断裂行
-        text = self.merge_broken_lines(text)
-
-        # 步骤 8: 修复枚举断裂行
-        text = self.merge_enum_lines(text)
-
-        # 步骤 9: 删除噪声符号
-        text = self.remove_noise_symbols(text)
-
-        # 从处理后的文本创建清洗页面
-        pages = self._split_into_pages(text, len(document.pages))
+        for original_page, page_text in zip(
+            document.pages,
+            self._split_merged_pages(merged_text),
+        ):
+            cleaned_text = self._clean_page_text(page_text)
+            removed_chars = max(0, len(original_page.text) - len(cleaned_text))
+            pages.append(
+                CleanedPage(
+                    page_number=original_page.page_number,
+                    raw_text=original_page.text,
+                    cleaned_text=cleaned_text,
+                    removed_chars=removed_chars,
+                )
+            )
+            total_removed_chars += removed_chars
 
         return CleanedDocument(
             file_path=document.file_path,
             file_type=document.file_type,
             pages=pages,
-            total_removed_chars=0
+            total_removed_chars=total_removed_chars,
         )
 
     def _split_into_pages(self, text: str, original_page_count: int) -> List[CleanedPage]:
@@ -335,8 +327,8 @@ class TextCleaner:
         返回:
             清洗页面对象列表。
         """
-        # 按双换行符（页面分隔符）拆分
-        sections = text.split("\n\n")
+        # 按显式页面分隔符拆分
+        sections = self._split_merged_pages(text)
         pages: List[CleanedPage] = []
 
         for i, section in enumerate(sections):
@@ -359,6 +351,97 @@ class TextCleaner:
 
         return pages
 
+    def _clean_page_text(self, text: str) -> str:
+        """对单页文本执行稳定的清洗管道。"""
+        text = self.remove_page_footers(text)
+        text = self.normalize_line_breaks(text)
+        text = self.remove_empty_lines(text)
+        text = self.normalize_spaces(text)
+        text = self.normalize_punctuation(text)
+        text = self.merge_broken_lines(text)
+        text = self.merge_enum_lines(text)
+        text = self.remove_noise_symbols(text)
+        text = self.normalize_spaces(text)
+        text = re.sub(r"：\s+", "：", text)
+        return text.strip()
+
+    def _split_merged_pages(self, text: str) -> List[str]:
+        """按显式页分隔标记拆分合并文本。"""
+        return text.split(f"\n{self.PAGE_BREAK_TOKEN}\n")
+
+    def _join_pages(self, pages: List[str]) -> str:
+        """按显式页分隔标记重新拼接页面文本。"""
+        return f"\n{self.PAGE_BREAK_TOKEN}\n".join(pages)
+
+    def _collect_repeated_header_candidates(
+        self,
+        pages: List[str],
+        threshold: int,
+    ) -> Set[str]:
+        """收集跨页共享的连续页首前缀行作为页眉候选。"""
+        page_openings = [
+            self._extract_leading_nonempty_lines(page_text)
+            for page_text in pages
+        ]
+        header_candidates: Set[str] = set()
+
+        for index in range(self.HEADER_SCAN_LINES):
+            positional_lines = [
+                opening[index]
+                for opening in page_openings
+                if len(opening) > index and opening[index].strip()
+            ]
+            if len(positional_lines) < threshold:
+                break
+
+            counts = Counter(positional_lines)
+            repeated_lines = [
+                line for line, count in counts.items()
+                if count >= threshold
+            ]
+            if not repeated_lines:
+                break
+
+            header_candidates.update(repeated_lines)
+
+        return header_candidates
+
+    def _extract_leading_nonempty_lines(self, text: str) -> List[str]:
+        """提取页面开头附近的非空行，用于页眉候选判断。"""
+        lines = self.normalize_line_breaks(text).split("\n")
+        leading_lines: List[str] = []
+
+        for line in lines:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            leading_lines.append(stripped)
+            if len(leading_lines) >= self.HEADER_SCAN_LINES:
+                break
+
+        return leading_lines
+
+    def _remove_leading_header_lines(self, text: str, candidates: Set[str]) -> str:
+        """只删除页面开头窗口内命中的重复页眉候选行。"""
+        lines = self.normalize_line_breaks(text).split("\n")
+        cleaned_lines: List[str] = []
+        nonempty_seen = 0
+
+        for line in lines:
+            stripped = line.strip()
+            if not stripped:
+                cleaned_lines.append(line)
+                continue
+
+            if nonempty_seen < self.HEADER_SCAN_LINES and stripped in candidates:
+                nonempty_seen += 1
+                continue
+
+            cleaned_lines.append(line)
+            nonempty_seen += 1
+
+        return "\n".join(cleaned_lines)
+
     def clean_page(self, raw_text: str, page_number: int) -> CleanedPage:
         """清洗单个页面（用于增量处理）。
 
@@ -374,6 +457,8 @@ class TextCleaner:
         text = self.normalize_spaces(text)
         text = self.normalize_punctuation(text)
         text = self.remove_noise_symbols(text)
+        text = self.normalize_spaces(text)
+        text = re.sub(r"：\s+", "：", text)
 
         return CleanedPage(
             page_number=page_number,
