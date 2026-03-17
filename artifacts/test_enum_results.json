@@ -1,0 +1,37 @@
+[
+  {
+    "field": "risk_level",
+    "mapping": {
+      "1": "低危",
+      "2": "中危"
+    },
+    "confidence": 0.8300000000000003,
+    "candidate_id": "candidate_9a93abda76cf",
+    "pattern_type": "numeric_enum",
+    "source_text": "HEADER 风险等级：1：低危\n2：中危",
+    "title_hint": "HEADER 风险等级：1：低危",
+    "metadata": {
+      "extractor_model": "openai-like-model",
+      "prompt_version": "stage4_v1",
+      "llm_backend": "custom_client",
+      "candidate_metadata": {
+        "block_type": "paragraph",
+        "block_types": [
+          "paragraph",
+          "list"
+        ],
+        "source_block_ids": [
+          "page_1_block_0",
+          "page_1_block_1"
+        ],
+        "match_count": 2,
+        "detector_version": "stage3_v1"
+      },
+      "page_number": 1,
+      "file_path": "/docs/spec.pdf",
+      "file_type": "pdf",
+      "parent_id": "section_1_50b2bf35",
+      "raw_response": "{\"field\":\"risk_level\",\"mapping\":{\"1\":\"低危\",\"2\":\"中危\"}}"
+    }
+  }
+]

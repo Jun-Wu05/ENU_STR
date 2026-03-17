@@ -1,0 +1,7 @@
+llama-index-core
+llama-index-readers-file
+llama-index-llms-openai-like
+docx2txt
+python-docx
+pydantic
+pytest
