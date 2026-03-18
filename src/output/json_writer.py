@@ -4,13 +4,14 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from ..config import default_enum_results_path
 from ..validation.validation_models import ValidatedEnum
 
 
 class JsonWriter:
     """Write validated enums to JSON output files."""
 
-    def __init__(self, output_path: str = "enum_results.json"):
+    def __init__(self, output_path: str = default_enum_results_path()):
         """Initialize the writer with a default output path."""
         self.output_path = output_path
 

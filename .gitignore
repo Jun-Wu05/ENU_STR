@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.coverage
+htmlcov/
+artifacts/
+output/
+tmp/
+temp/
+*.log
+.env
+enum_results.json
+*.swp

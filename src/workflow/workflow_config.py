@@ -1,8 +1,14 @@
 """Configuration for the LlamaIndex-based document workflow."""
 
-import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from ..config import (
+    default_artifacts_dir,
+    default_openailike_api_base,
+    default_openailike_api_key,
+    default_openailike_model_name,
+    default_enum_results_path,
+)
 from ..extraction.extraction_models import ExtractionConfig
 
 
@@ -10,15 +16,15 @@ from ..extraction.extraction_models import ExtractionConfig
 class WorkflowConfig:
     """Runtime configuration for the document workflow."""
 
-    artifacts_dir: str = "artifacts"
-    output_path: str = "enum_results.json"
+    artifacts_dir: str = field(default_factory=default_artifacts_dir)
+    output_path: str = field(default_factory=default_enum_results_path)
     enable_extraction: bool = True
     save_artifacts: bool = False
     workflow_timeout: float = 120.0
 
-    openailike_api_base: str = os.getenv("ENU_LLM_API_BASE", "")
-    openailike_api_key: str = os.getenv("ENU_LLM_API_KEY", "")
-    openailike_model_name: str = os.getenv("ENU_LLM_MODEL", "openai-like-model")
+    openailike_api_base: str = field(default_factory=default_openailike_api_base)
+    openailike_api_key: str = field(default_factory=default_openailike_api_key)
+    openailike_model_name: str = field(default_factory=default_openailike_model_name)
     openailike_is_chat_model: bool = True
     openailike_is_function_calling_model: bool = False
     openailike_context_window: int = 16384

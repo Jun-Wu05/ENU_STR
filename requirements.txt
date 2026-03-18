@@ -5,3 +5,5 @@ docx2txt
 python-docx
 pydantic
 pytest
+python-dotenv
+python-dotenv

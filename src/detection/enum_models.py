@@ -36,6 +36,9 @@ class DetectionConfig:
 
     min_item_count: int = 2
     min_confidence: float = 0.0
+    min_enum_line_ratio: float = 0.15
     short_list_min_length: int = 3
     short_list_max_item_length: int = 12
+    max_item_value_length: int = 24
+    max_title_hint_length: int = 32
     detector_version: str = "stage3_v1"

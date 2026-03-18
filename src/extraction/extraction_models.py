@@ -1,8 +1,13 @@
 """Data models for Stage 4 enum extraction."""
 
-import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
+
+from ..config import (
+    default_openailike_api_base,
+    default_openailike_api_key,
+    default_openailike_model_name,
+)
 
 
 @dataclass
@@ -27,9 +32,9 @@ class ExtractionConfig:
     deployments to point at any OpenAI-compatible endpoint.
     """
 
-    api_base: str = field(default_factory=lambda: os.getenv("ENU_LLM_API_BASE", ""))
-    api_key: str = field(default_factory=lambda: os.getenv("ENU_LLM_API_KEY", ""))
-    model_name: str = field(default_factory=lambda: os.getenv("ENU_LLM_MODEL", "openai-like-model"))
+    api_base: str = field(default_factory=default_openailike_api_base)
+    api_key: str = field(default_factory=default_openailike_api_key)
+    model_name: str = field(default_factory=default_openailike_model_name)
     is_chat_model: bool = True
     is_function_calling_model: bool = False
     context_window: int = 16384

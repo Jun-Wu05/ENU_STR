@@ -50,7 +50,10 @@ class TestEnumExtractorBasic:
         assert "风险等级：" in prompt
 
     def test_extract_candidate_returns_none_without_client(self):
-        extractor = EnumExtractor(client=None)
+        extractor = EnumExtractor(
+            client=None,
+            config=ExtractionConfig(use_llamaindex_openai_like=False),
+        )
         candidate = make_candidate()
 
         result = extractor.extract_candidate(candidate)

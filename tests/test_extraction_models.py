@@ -31,7 +31,11 @@ class TestEnumExtraction:
 class TestExtractionConfig:
     """Tests for extraction runtime configuration."""
 
-    def test_default_values_are_available(self):
+    def test_default_values_are_available(self, monkeypatch):
+        monkeypatch.delenv("ENU_LLM_API_BASE", raising=False)
+        monkeypatch.delenv("ENU_LLM_API_KEY", raising=False)
+        monkeypatch.delenv("ENU_LLM_MODEL", raising=False)
+
         config = ExtractionConfig()
 
         assert config.api_base == ""

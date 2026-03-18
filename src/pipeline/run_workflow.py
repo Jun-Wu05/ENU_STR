@@ -4,6 +4,7 @@ import argparse
 import sys
 from typing import Sequence
 
+from ..config import default_artifacts_dir, default_enum_results_path, load_project_environment
 from ..workflow.workflow_config import WorkflowConfig
 from ..workflow.workflow_runner import arun_document_workflow, run_document_workflow
 
@@ -16,7 +17,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("file_path", help="Path to the source document.")
     parser.add_argument(
         "--artifacts-dir",
-        default="artifacts",
+        default=default_artifacts_dir(),
         help="Directory used for optional workflow artifacts.",
     )
     parser.add_argument(
@@ -31,7 +32,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--output-path",
-        default="enum_results.json",
+        default=default_enum_results_path(),
         help="Final JSON output path for validated enum results.",
     )
     return parser
@@ -44,6 +45,7 @@ def _format_mapping(mapping: dict[str, str]) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the workflow CLI and return a process exit code."""
+    load_project_environment()
     parser = _build_parser()
     args = parser.parse_args(argv)
 
