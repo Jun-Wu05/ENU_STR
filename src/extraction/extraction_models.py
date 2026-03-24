@@ -8,6 +8,7 @@ from ..config import (
     default_openailike_api_key,
     default_openailike_model_name,
 )
+from ..llm_client import OpenAILikeEndpoint, default_openailike_endpoints
 
 
 @dataclass
@@ -35,6 +36,7 @@ class ExtractionConfig:
     api_base: str = field(default_factory=default_openailike_api_base)
     api_key: str = field(default_factory=default_openailike_api_key)
     model_name: str = field(default_factory=default_openailike_model_name)
+    llm_routes: tuple[OpenAILikeEndpoint, ...] = field(default_factory=default_openailike_endpoints)
     is_chat_model: bool = True
     is_function_calling_model: bool = False
     context_window: int = 16384

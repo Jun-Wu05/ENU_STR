@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import unicodedata
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -189,6 +190,53 @@ class EnumDetector:
             return True
         return False
 
+    def _is_semantic_enum_heading(self, line: str) -> bool:
+        """Check whether a short line likely starts an enum subsection."""
+        stripped = line.strip()
+        if not stripped:
+            return False
+        if len(stripped) > 40:
+            return False
+        if any(symbol in stripped for symbol in ("：", ":", "|", "/", "，", ",")):
+            return False
+
+        heading_pattern = re.compile(
+            r"^(?:\d+\s*)?(?:事件状态|风险等级|事件等级|数据格式|事件枚举表|状态|等级|格式|类型|方式|模式|级别)(?:\b|$)"
+        )
+        if heading_pattern.match(stripped):
+            return True
+
+        return False
+
+    def _split_semantic_sections(self, text: str) -> List[str]:
+        """Split a node into smaller sections based on semantic headings."""
+        lines = [line.strip() for line in text.split("\n") if line.strip()]
+        if len(lines) < 2:
+            return [text]
+
+        sections: List[List[str]] = []
+        current_section: List[str] = []
+        found_heading = False
+
+        for line in lines:
+            if self._is_semantic_enum_heading(line):
+                found_heading = True
+                if current_section:
+                    sections.append(current_section)
+                current_section = [line]
+                continue
+
+            if current_section:
+                current_section.append(line)
+
+        if current_section:
+            sections.append(current_section)
+
+        if not found_heading:
+            return [text]
+
+        return ["\n".join(section) for section in sections if section]
+
     def _is_temporal_or_version_value(self, value: str) -> bool:
         """Return True when a value looks like a date, time, or version string."""
         value_text = value.strip()
@@ -241,9 +289,10 @@ class EnumDetector:
         normalized_text: str,
         items: List[EnumItem],
         pattern_type: str,
+        title_hint_override: Optional[str] = None,
     ) -> bool:
         """Apply coarse structural filters before building a candidate."""
-        title_hint = self._extract_title_hint(node)
+        title_hint = title_hint_override or self._extract_title_hint(node)
         block_types = set(self._get_block_types(node))
         has_compact_anchor = self._has_compact_enum_anchor(normalized_text, items)
         has_numeric_anchor = self._has_numeric_enum_anchor(normalized_text, items)
@@ -269,7 +318,16 @@ class EnumDetector:
             if not has_compact_anchor and self._match_line_ratio(normalized_text, pattern_type) < self.config.min_enum_line_ratio:
                 return False
 
-        if any(not self._item_value_is_enum_like(item.value) for item in items):
+        status_code_table = (
+            pattern_type == "numeric_enum"
+            and (
+                (title_hint and "返回码" in title_hint)
+                or "返回码" in normalized_text
+                or "状态码含义" in normalized_text
+            )
+        )
+
+        if not status_code_table and any(not self._item_value_is_enum_like(item.value) for item in items):
             return False
 
         return True
@@ -281,6 +339,8 @@ class EnumDetector:
 
         anchor_phrases = ("事件状态", "风险等级", "事件等级", "数据格式")
         if any(anchor in text for anchor in anchor_phrases):
+            return True
+        if "返回码" in text and "状态码含义" in text:
             return True
 
         # Also accept obvious short numeric lists when the values themselves are enum-like.
@@ -301,17 +361,47 @@ class EnumDetector:
         if len(items) < self.config.min_item_count:
             return False
 
-        schema_keywords = ("状态", "等级", "格式", "类型", "方式", "模式", "级别")
-        if title_hint and any(keyword in title_hint for keyword in schema_keywords):
-            return True
+        schema_keywords = (
+            "状态",
+            "等级",
+            "格式",
+            "类型",
+            "方式",
+            "模式",
+            "级别",
+            "结果",
+            "枚举表",
+            "表",
+            "level",
+            "state",
+            "format",
+            "type",
+            "mode",
+            "status",
+            "result",
+            "action",
+            "access",
+            "client",
+            "device",
+            "browser",
+            "auth",
+            "runmode",
+        )
+        if title_hint:
+            lowered_title = title_hint.lower()
+            if any(keyword in title_hint or keyword.lower() in lowered_title for keyword in schema_keywords):
+                return True
 
         for line in text.split("\n"):
             stripped = line.strip()
             if not stripped:
                 continue
-            if not any(keyword in stripped for keyword in schema_keywords):
+            lowered_stripped = stripped.lower()
+            if not any(keyword in stripped or keyword.lower() in lowered_stripped for keyword in schema_keywords):
                 continue
             if re.search(r"\b(?:string|int|timestamp|float|json_string|sting|bool|boolean|text|number)\b", stripped, re.I):
+                return True
+            if re.search(r"\d+(?:\.\d+)?\s*[.:：]", stripped):
                 return True
 
         return False
@@ -576,6 +666,67 @@ class EnumDetector:
             for index, line in enumerate(filtered_lines, start=1)
         ]
 
+    def _detect_status_code_table_enums(
+        self,
+        text: str,
+        node: Optional[TextNode] = None,
+    ) -> List[Tuple[List[EnumItem], str, str]]:
+        """Detect flattened status-code tables such as 返回码 / 状态码含义."""
+        lines = [line.strip() for line in text.split("\n") if line.strip()]
+        if len(lines) < self.config.min_item_count + 1:
+            return []
+
+        if "返回码" not in text or "状态码含义" not in text:
+            return []
+
+        header_index = None
+        for index, line in enumerate(lines):
+            if "返回码" in line and "状态码含义" in line:
+                header_index = index
+                break
+        if header_index is None:
+            return []
+
+        def clean_desc(desc: str) -> str:
+            cleaned = unicodedata.normalize("NFKC", desc).strip()
+            cleaned = re.sub(r"^(?:备注|仅用户侧|用户侧和审计)\s*", "", cleaned)
+            cleaned = re.sub(r"\s*(?:备注|仅用户侧|用户侧和审计)\s*$", "", cleaned)
+            return cleaned.strip(" \t：:、,，/。")
+
+        items: List[EnumItem] = []
+        pending_code: Optional[str] = None
+
+        for line in lines[header_index + 1:]:
+            if re.fullmatch(r"(?:备注\s*)?\d{4}", line):
+                pending_code = re.search(r"\d{4}", line).group(0)
+                continue
+
+            start_match = re.match(r"^(?:备注\s*)?(?P<code>\d{4})\s+(?P<desc>.+)$", line)
+            if start_match:
+                code = start_match.group("code")
+                desc = clean_desc(start_match.group("desc"))
+                if desc:
+                    items.append(EnumItem(key=code, value=desc))
+                pending_code = None
+                continue
+
+            end_match = re.match(r"^(?:备注\s*)?(?P<desc>.+?)\s+(?P<code>\d{4})$", line)
+            if end_match:
+                pending_code = end_match.group("code")
+                continue
+
+            if pending_code:
+                desc = clean_desc(line)
+                if desc and not re.fullmatch(r"\d{4}", desc):
+                    items.append(EnumItem(key=pending_code, value=desc))
+                pending_code = None
+
+        if len(items) < self.config.min_item_count:
+            return []
+
+        candidate_text = "\n".join(lines[header_index:])
+        return [(items, "返回码", candidate_text)]
+
     def _detect_schema_row_enums(
         self,
         text: str,
@@ -584,6 +735,12 @@ class EnumDetector:
         """Detect flattened schema rows that contain slash-delimited enum values."""
         if node is None:
             return []
+        inline_schema_pattern = re.compile(
+            r"^\s*(?P<field>[A-Za-z_][A-Za-z0-9_]*)\s+"
+            r"(?P<label>.*?)"
+            r"(?P<values>(?:\d+(?:\.\d+)?\s*[.:：]\s*[^；;\n]+(?:[；;]\s*\d+(?:\.\d+)?\s*[.:：]\s*[^；;\n]+)+))\s*$",
+            re.IGNORECASE,
+        )
         schema_row_pattern = re.compile(
             r"^\s*(?P<field>[A-Za-z_][A-Za-z0-9_]*)\s+"
             r"(?P<field_type>string|int|timestamp|float|json_string|sting|bool|boolean|text|number)\s+"
@@ -592,18 +749,415 @@ class EnumDetector:
             re.IGNORECASE,
         )
         semantic_label_pattern = re.compile(
-            r"(事件状态|风险等级|事件等级|数据格式|状态|等级|格式|类型|方式|模式|级别)"
+            r"(事件状态|风险等级|事件等级|数据格式|状态|等级|格式|类型|方式|模式|级别|结果)"
         )
         noisy_field_pattern = re.compile(
             r"(time|date|version|path|url|host|ip|port|solution|description)",
             re.IGNORECASE,
         )
+        header_field_pattern = re.compile(r"^(字段名|字段|field|name|key)$", re.IGNORECASE)
+        header_type_pattern = re.compile(r"^(类型|type)$", re.IGNORECASE)
+        header_desc_pattern = re.compile(r"^(说明|描述|description)$", re.IGNORECASE)
+        header_example_pattern = re.compile(r"^(示例|example|examples|值域|取值)$", re.IGNORECASE)
 
         results: List[Tuple[List[EnumItem], str, str]] = []
 
-        for line in (line.strip() for line in text.split("\n") if line.strip()):
-            match = schema_row_pattern.match(line)
+        lines = [line.strip() for line in text.split("\n") if line.strip()]
+        value_marker_pattern = re.compile(r"\d+(?:\.\d+)?\s*[.:：]")
+        field_token_pattern = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+        def parse_value_entries(values_text: str) -> List[Tuple[str, str]]:
+            normalized_values = unicodedata.normalize("NFKC", values_text).strip()
+            if not normalized_values:
+                return []
+
+            candidate_values = [
+                part.strip(" \t：:、,，/。")
+                for part in re.split(
+                    r"[；;]\s*|(?<=[^\d；;])(?=\d+(?:\.\d+)?\s*[.:：])",
+                    normalized_values,
+                )
+                if part.strip()
+            ]
+            parsed_values: List[Tuple[str, str]] = []
+            for value in candidate_values:
+                value_match = re.match(r"^(\d+(?:\.\d+)?)\s*[.:：]\s*(.+)$", value)
+                if not value_match:
+                    continue
+                key, label_value = value_match.groups()
+                key = key.strip()
+                label_value = label_value.strip(" \t：:、,，/。")
+                if not key or not label_value:
+                    continue
+                parsed_values.append((key, label_value))
+            if parsed_values:
+                return parsed_values
+
+            simple_values = [
+                part.strip(" \t：:、,，/。")
+                for part in re.split(r"[／/、,，；;]\s*", normalized_values)
+                if part.strip()
+            ]
+            if len(simple_values) < self.config.min_item_count:
+                return []
+
+            return [
+                (str(index), value)
+                for index, value in enumerate(simple_values, start=1)
+                if value
+            ]
+            return parsed_values
+
+        def parse_schema_line(candidate_line: str) -> Optional[Tuple[List[EnumItem], str, str]]:
+            candidate_line = unicodedata.normalize("NFKC", candidate_line).strip()
+            match = schema_row_pattern.match(candidate_line) or inline_schema_pattern.match(candidate_line)
+            field_name = ""
+            label = ""
+            values_text = ""
             if not match:
+                values_match = value_marker_pattern.search(candidate_line)
+                if values_match is None:
+                    return None
+
+                prefix = candidate_line[: values_match.start()].strip()
+                tokens = field_token_pattern.findall(prefix)
+                if not tokens:
+                    return None
+                field_name = tokens[-1].strip()
+                label = prefix[: prefix.rfind(field_name)].strip(" \t：:、,，/。")
+                values_text = candidate_line[values_match.start():].strip()
+            else:
+                field_name = match.group("field").strip()
+                label = match.group("label").strip()
+                values_text = match.group("values").strip()
+
+            if noisy_field_pattern.search(field_name):
+                return None
+            if semantic_label_pattern.search(label) is None and not any(
+                keyword in field_name.lower()
+                for keyword in ("level", "state", "format", "type", "mode", "status", "result", "action", "access", "client", "device", "browser", "auth", "runmode")
+            ):
+                return None
+
+            parsed_values = parse_value_entries(values_text)
+            if len(parsed_values) < self.config.min_item_count:
+                return None
+            if any(not self._item_value_is_enum_like(value) for _key, value in parsed_values):
+                return None
+
+            items = [EnumItem(key=key, value=value) for key, value in parsed_values]
+            return (items, field_name, candidate_line)
+
+        def parse_multiline_numeric_schema(start_index: int) -> Optional[Tuple[List[EnumItem], str, str, int]]:
+            start_line = unicodedata.normalize("NFKC", lines[start_index]).strip()
+            field_match = re.match(r"^(?P<field>[A-Za-z_][A-Za-z0-9_]*)\s+(?P<label>.+)$", start_line)
+            if field_match is None:
+                return None
+
+            field_name = field_match.group("field").strip()
+            label = field_match.group("label").strip()
+            if noisy_field_pattern.search(field_name):
+                return None
+            if semantic_label_pattern.search(label) is None and not any(
+                keyword in field_name.lower()
+                for keyword in ("level", "state", "format", "type", "mode", "status", "result", "action", "access", "client", "device", "browser", "auth", "runmode", "passwd")
+            ):
+                return None
+
+            block_lines = [start_line]
+            last_numeric_index: Optional[int] = None
+            for offset in range(1, 10):
+                current_index = start_index + offset
+                if current_index >= len(lines):
+                    break
+                current_line = unicodedata.normalize("NFKC", lines[current_index]).strip()
+                if not current_line:
+                    continue
+                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s+", current_line) and offset > 1:
+                    break
+                if any(marker in current_line for marker in ("字段", "字段含义", "备注", "无需过滤")):
+                    break
+
+                block_lines.append(current_line)
+                if (
+                    self.numeric_pattern.match(current_line)
+                    or self.numeric_inline_colon_pattern.findall(current_line)
+                    or self.numeric_inline_dot_pattern.findall(current_line)
+                ):
+                    last_numeric_index = len(block_lines) - 1
+
+            if last_numeric_index is None:
+                return None
+
+            candidate_block_lines = block_lines[: last_numeric_index + 1]
+            parsed_pairs: List[Tuple[str, str]] = []
+            current_key: Optional[str] = None
+            current_value_parts: List[str] = []
+
+            for block_line in candidate_block_lines[1:]:
+                numeric_match = self.numeric_pattern.match(block_line)
+                if numeric_match is not None:
+                    if current_key is not None and current_value_parts:
+                        parsed_pairs.append((current_key, "".join(current_value_parts).strip()))
+                    current_key = numeric_match.group(1).strip()
+                    current_value_parts = [numeric_match.group(2).strip()]
+                    continue
+
+                inline_matches = self.numeric_inline_colon_pattern.findall(block_line)
+                if inline_matches:
+                    if current_key is not None and current_value_parts:
+                        parsed_pairs.append((current_key, "".join(current_value_parts).strip()))
+                    current_key = None
+                    current_value_parts = []
+                    for key, value in inline_matches:
+                        parsed_pairs.append((key.strip(), value.strip()))
+                    continue
+
+                if current_key is not None:
+                    continuation = block_line.strip(" \t：:、,，/。")
+                    if continuation:
+                        current_value_parts.append(continuation)
+
+            if current_key is not None and current_value_parts:
+                parsed_pairs.append((current_key, "".join(current_value_parts).strip()))
+
+            parsed_items = [
+                EnumItem(key=key, value=value)
+                for key, value in parsed_pairs
+                if key and value
+            ]
+            if len(parsed_items) < self.config.min_item_count:
+                return None
+            if any(not self._item_value_is_enum_like(item.value) for item in parsed_items):
+                return None
+
+            candidate_block = "\n".join(candidate_block_lines)
+            return (parsed_items, field_name, candidate_block, start_index + last_numeric_index)
+
+        def parse_multiline_short_value_schema(start_index: int) -> Optional[Tuple[List[EnumItem], str, str, int]]:
+            start_line = unicodedata.normalize("NFKC", lines[start_index]).strip()
+            field_match = re.match(
+                r"^(?P<field>[A-Za-z_][A-Za-z0-9_]*)\s+"
+                r"(?P<label>.*?(?:类型|方式|模式|状态|等级|级别|结果))\s+"
+                r"(?P<tail>.+)$",
+                start_line,
+            )
+            if field_match is None:
+                return None
+
+            field_name = field_match.group("field").strip()
+            label = field_match.group("label").strip()
+            tail = field_match.group("tail").strip()
+            if noisy_field_pattern.search(field_name):
+                return None
+            if semantic_label_pattern.search(label) is None and not any(
+                keyword in field_name.lower()
+                for keyword in ("type", "mode", "status", "state", "level", "result", "auth", "client", "device", "access", "account")
+            ):
+                return None
+
+            next_field_inline_pattern = re.compile(
+                r"\s+(?P<field>[A-Za-z_][A-Za-z0-9_]*)\s+"
+            )
+
+            def extract_short_values(raw_text: str) -> List[str]:
+                normalized = unicodedata.normalize("NFKC", raw_text).strip(" \t：:、,，/。")
+                if not normalized:
+                    return []
+                parts = [
+                    part.strip(" \t：:、,，/。")
+                    for part in re.split(r"\s+|[／/、,，；;]+", normalized)
+                    if part.strip()
+                ]
+                values: List[str] = []
+                for part in parts:
+                    if len(part) > self.config.short_list_max_item_length:
+                        continue
+                    if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", part):
+                        continue
+                    if not self._item_value_is_enum_like(part):
+                        continue
+                    values.append(part)
+                return values
+
+            collected_values = extract_short_values(tail)
+            if not collected_values:
+                return None
+
+            candidate_block_lines = [start_line]
+            end_index = start_index
+            for offset in range(1, 5):
+                current_index = start_index + offset
+                if current_index >= len(lines):
+                    break
+                current_line = unicodedata.normalize("NFKC", lines[current_index]).strip()
+                if not current_line:
+                    continue
+                if any(marker in current_line for marker in ("字段", "字段含义", "备注", "无需过滤")):
+                    break
+                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s+", current_line):
+                    break
+
+                stop_after_line = False
+                value_portion = current_line
+                inline_field_match = next_field_inline_pattern.search(current_line)
+                if inline_field_match is not None:
+                    value_portion = current_line[: inline_field_match.start()].strip()
+                    stop_after_line = True
+
+                values = extract_short_values(value_portion)
+                if not values and stop_after_line:
+                    break
+                if not values:
+                    continue
+
+                collected_values.extend(values)
+                candidate_block_lines.append(value_portion)
+                end_index = current_index
+                if stop_after_line:
+                    break
+
+            unique_values: List[str] = []
+            for value in collected_values:
+                if value not in unique_values:
+                    unique_values.append(value)
+
+            if len(unique_values) < self.config.min_item_count:
+                return None
+
+            items = [EnumItem(key=value, value=value) for value in unique_values]
+            candidate_block = "\n".join(candidate_block_lines)
+            return (items, field_name, candidate_block, end_index)
+
+        for index, line in enumerate(lines):
+            direct_match = parse_schema_line(line)
+            if direct_match is not None:
+                results.append(direct_match)
+                continue
+
+            if index + 1 < len(lines):
+                combined_match = parse_schema_line(f"{line} {lines[index + 1]}")
+                if combined_match is not None:
+                    results.append(combined_match)
+                    continue
+
+            multiline_match = parse_multiline_numeric_schema(index)
+            if multiline_match is not None:
+                items, field_name, candidate_text, _end_index = multiline_match
+                results.append((items, field_name, candidate_text))
+                continue
+
+            multiline_short_match = parse_multiline_short_value_schema(index)
+            if multiline_short_match is not None:
+                items, field_name, candidate_text, _end_index = multiline_short_match
+                results.append((items, field_name, candidate_text))
+                continue
+
+        if results:
+            return results
+
+        # Support DOCX tables that are flattened into one line per cell.
+        for header_index in range(0, max(0, len(lines) - 4)):
+            if not (
+                header_field_pattern.match(lines[header_index])
+                and header_type_pattern.match(lines[header_index + 1])
+                and header_desc_pattern.match(lines[header_index + 2])
+                and header_example_pattern.match(lines[header_index + 3])
+            ):
+                continue
+
+            row_index = header_index + 4
+            while row_index + 3 < len(lines):
+                field_name = lines[row_index].strip()
+                field_type = lines[row_index + 1].strip()
+                label = lines[row_index + 2].strip()
+                values_text = lines[row_index + 3].strip()
+                synthesized_line = (
+                    f"{field_name} {field_type} {label} {values_text}"
+                )
+                match = schema_row_pattern.match(synthesized_line)
+                if not match:
+                    break
+
+                field_name = match.group("field").strip()
+                label = match.group("label").strip()
+                values_text = match.group("values").strip()
+
+                if noisy_field_pattern.search(field_name):
+                    row_index += 4
+                    continue
+                if semantic_label_pattern.search(label) is None and not any(
+                    keyword in field_name.lower()
+                    for keyword in ("level", "state", "format", "type", "mode", "status")
+                ):
+                    row_index += 4
+                    continue
+
+                values = [
+                    value.strip(" \t：:、,，/。")
+                    for value in re.split(r"\s*/\s*", values_text)
+                    if value.strip()
+                ]
+                if len(values) < self.config.min_item_count:
+                    row_index += 4
+                    continue
+                if any(not self._item_value_is_enum_like(value) for value in values):
+                    row_index += 4
+                    continue
+
+                items = [
+                    EnumItem(key=value, value=value)
+                    for value in values
+                ]
+                results.append((items, field_name, synthesized_line))
+                row_index += 4
+
+            if results:
+                break
+
+        if results:
+            return results
+
+        # Support DOCX tables where the field cell is merged with the "示例" header.
+        row_field_pattern = re.compile(
+            r"^(?:示例\s+)?([A-Za-z_][A-Za-z0-9_]*|[\u4e00-\u9fff][\u4e00-\u9fff0-9_]{1,29})$"
+        )
+        header_only_pattern = re.compile(
+            r"^(字段名|字段|field|type|类型|说明|描述|示例|example|examples)$",
+            re.IGNORECASE,
+        )
+
+        table_start_index: Optional[int] = None
+        for index, line in enumerate(lines):
+            if header_only_pattern.match(line) or "字段名" in line or "field" in line.lower():
+                table_start_index = index
+                break
+
+        if table_start_index is None:
+            return results
+
+        index = table_start_index + 1
+        while index + 2 < len(lines):
+            current = lines[index].strip()
+            if not current:
+                index += 1
+                continue
+            if header_only_pattern.match(current):
+                index += 1
+                continue
+
+            field_match = row_field_pattern.match(current)
+            if not field_match:
+                index += 1
+                continue
+
+            field_name = field_match.group(1).strip()
+            field_type = lines[index + 1].strip()
+            label_line = lines[index + 2].strip()
+            synthesized_line = f"{field_name} {field_type} {label_line}"
+            match = schema_row_pattern.match(synthesized_line)
+            if not match:
+                index += 1
                 continue
 
             field_name = match.group("field").strip()
@@ -611,11 +1165,13 @@ class EnumDetector:
             values_text = match.group("values").strip()
 
             if noisy_field_pattern.search(field_name):
+                index += 3
                 continue
             if semantic_label_pattern.search(label) is None and not any(
                 keyword in field_name.lower()
                 for keyword in ("level", "state", "format", "type", "mode", "status")
             ):
+                index += 3
                 continue
 
             values = [
@@ -624,15 +1180,18 @@ class EnumDetector:
                 if value.strip()
             ]
             if len(values) < self.config.min_item_count:
+                index += 3
                 continue
             if any(not self._item_value_is_enum_like(value) for value in values):
+                index += 3
                 continue
 
             items = [
-                EnumItem(key=str(index), value=value)
-                for index, value in enumerate(values, start=1)
+                EnumItem(key=value, value=value)
+                for value in values
             ]
-            results.append((items, field_name, line))
+            results.append((items, field_name, synthesized_line))
+            index += 3
 
         return results
 
@@ -684,6 +1243,10 @@ class EnumDetector:
 
     def _extract_title_hint(self, node: TextNode) -> Optional[str]:
         """Extract a lightweight title hint from node metadata or text."""
+        semantic_title = node.metadata.get("semantic_title")
+        if isinstance(semantic_title, str) and semantic_title.strip():
+            return semantic_title.strip()
+
         title = node.metadata.get("title")
         if isinstance(title, str) and title.strip():
             return title.strip()
@@ -777,12 +1340,107 @@ class EnumDetector:
             if item.key.strip() and item.value.strip()
         ]
 
+    def _looks_like_noise_schema_value_list(self, items: List[EnumItem]) -> bool:
+        """Reject schema-row value lists that are really descriptive platform text."""
+        if len(items) < self.config.min_item_count:
+            return False
+
+        values = [item.value.strip() for item in items if item.value.strip()]
+        if len(values) < self.config.min_item_count:
+            return False
+
+        explanation_markers = (
+            "主要分为",
+            "细分资产",
+            "之前的是英文",
+            "对应如下",
+        )
+        has_explanation = any(
+            marker in value
+            for value in values
+            for marker in explanation_markers
+        )
+        has_platform_path = any("\\" in value or "/" in value for value in values)
+        return has_explanation and has_platform_path
+
     def _passes_filters(self, items: List[EnumItem], confidence: float) -> bool:
         """Check the minimum item-count and confidence thresholds."""
         return (
             len(items) >= self.config.min_item_count
             and confidence >= self.config.min_confidence
         )
+
+    def _adjacent_nodes_share_context(self, left: TextNode, right: TextNode) -> bool:
+        """Check whether adjacent nodes likely belong to the same split section."""
+        if left.page_number != right.page_number:
+            return False
+        if left.parent_id != right.parent_id:
+            return False
+
+        left_chunk = left.metadata.get("chunk_index")
+        right_chunk = right.metadata.get("chunk_index")
+        if isinstance(left_chunk, int) and isinstance(right_chunk, int):
+            return right_chunk == left_chunk + 1
+
+        return True
+
+    def _detect_cross_node_schema_candidates(
+        self,
+        collection: NodeCollection,
+    ) -> List[EnumCandidate]:
+        """Recover schema-row enums that were split across adjacent chunks."""
+        candidates: List[EnumCandidate] = []
+
+        for index in range(len(collection.nodes) - 1):
+            left = collection.nodes[index]
+            right = collection.nodes[index + 1]
+            if not self._adjacent_nodes_share_context(left, right):
+                continue
+
+            combined_text = self.normalize_candidate_text(f"{left.text}\n{right.text}")
+            if not combined_text:
+                continue
+
+            for items, title_hint, candidate_text in self._detect_schema_row_enums(combined_text, node=left):
+                if not self._is_strong_schema_row_title_hint(title_hint):
+                    continue
+                filtered_items = self._filter_items(items)
+                if not filtered_items:
+                    continue
+                if self._looks_like_noise_schema_value_list(filtered_items):
+                    continue
+                if not self._looks_like_enum_section(
+                    left,
+                    combined_text,
+                    filtered_items,
+                    "schema_row_enum",
+                    title_hint_override=title_hint,
+                ):
+                    continue
+                confidence = self._score_candidate(
+                    node=left,
+                    items=filtered_items,
+                    pattern_type="schema_row_enum",
+                )
+                if not self._passes_filters(filtered_items, confidence):
+                    continue
+
+                candidate = self._build_candidate(
+                    node=left,
+                    normalized_text=self._extract_candidate_text(
+                        normalized_text=candidate_text,
+                        pattern_type="schema_row_enum",
+                        source_rule="schema_row",
+                        items=filtered_items,
+                    ),
+                    pattern_type="schema_row_enum",
+                    items=filtered_items,
+                    confidence=confidence,
+                    title_hint=title_hint,
+                )
+                candidates.append(candidate)
+
+        return candidates
 
     def _dedupe_candidates(self, candidates: List[EnumCandidate]) -> List[EnumCandidate]:
         """Deduplicate candidates while keeping the highest-confidence result."""
@@ -812,6 +1470,70 @@ class EnumDetector:
                 candidate.candidate_id,
             ),
         )
+
+    def _prune_redundant_page_title_candidates(
+        self,
+        candidates: List[EnumCandidate],
+    ) -> List[EnumCandidate]:
+        """Drop numeric page-title candidates shadowed by stronger schema-row fields."""
+        schema_candidates = [
+            candidate
+            for candidate in candidates
+            if candidate.pattern_type == "schema_row_enum"
+            and self._is_strong_schema_row_title_hint(candidate.title_hint)
+        ]
+        if not schema_candidates:
+            return candidates
+
+        pruned: List[EnumCandidate] = []
+        for candidate in candidates:
+            if candidate.pattern_type != "numeric_enum":
+                pruned.append(candidate)
+                continue
+            if not self._is_digit_prefixed_title_hint(candidate.title_hint):
+                pruned.append(candidate)
+                continue
+
+            candidate_items = {(item.key, item.value) for item in candidate.items}
+            shadowed = False
+            for schema_candidate in schema_candidates:
+                if candidate.page_number != schema_candidate.page_number:
+                    continue
+                if candidate.parent_id != schema_candidate.parent_id:
+                    continue
+                if self._candidate_items_shadowed_by_schema(candidate.items, schema_candidate.items):
+                    shadowed = True
+                    break
+
+            if not shadowed:
+                pruned.append(candidate)
+
+        return pruned
+
+    def _candidate_items_shadowed_by_schema(
+        self,
+        candidate_items: List[EnumItem],
+        schema_items: List[EnumItem],
+    ) -> bool:
+        """Check whether a weaker candidate is covered by a stronger schema-row mapping."""
+        if not candidate_items or not schema_items:
+            return False
+
+        schema_by_key = {item.key.strip(): item.value.strip() for item in schema_items if item.key.strip()}
+        matched_count = 0
+
+        for item in candidate_items:
+            key = item.key.strip()
+            value = item.value.strip()
+            schema_value = schema_by_key.get(key)
+            if not key or not value or not schema_value:
+                return False
+            if value == schema_value or value in schema_value or schema_value in value:
+                matched_count += 1
+                continue
+            return False
+
+        return matched_count == len(candidate_items)
 
     def _candidate_to_dict(self, candidate: EnumCandidate) -> Dict[str, object]:
         """Convert a candidate to a JSON-serializable dictionary."""
@@ -904,18 +1626,100 @@ class EnumDetector:
         """Collect all candidate specs for a node, including flattened schema rows."""
         specs: List[Tuple[str, List[EnumItem], str, Optional[str], str]] = []
 
-        for items, title_hint, candidate_text in self._detect_schema_row_enums(normalized_text, node=node):
-            specs.append(("schema_row_enum", items, "schema_row", title_hint, candidate_text))
+        sections = self._split_semantic_sections(normalized_text)
+        for section in sections:
+            section_lines = [line.strip() for line in section.split("\n") if line.strip()]
+            segment_title_hint = (
+                section_lines[0]
+                if section_lines and self._is_semantic_enum_heading(section_lines[0])
+                else None
+            )
 
-        if specs:
-            return specs
+            for items, title_hint, candidate_text in self._detect_schema_row_enums(section, node=node):
+                specs.append(("schema_row_enum", items, "schema_row", title_hint, candidate_text))
 
-        match = self._match_candidate(node, normalized_text)
-        if match is not None:
-            pattern_type, items, source_rule = match
-            specs.append((pattern_type, items, source_rule, None, normalized_text))
+            match = self._match_candidate(node, section)
+            if match is not None:
+                pattern_type, items, source_rule = match
+                specs.append((pattern_type, items, source_rule, segment_title_hint, section))
+
+        if not specs:
+            for items, title_hint, candidate_text in self._detect_schema_row_enums(normalized_text, node=node):
+                specs.append(("schema_row_enum", items, "schema_row", title_hint, candidate_text))
+
+            if not specs:
+                match = self._match_candidate(node, normalized_text)
+                if match is not None:
+                    pattern_type, items, source_rule = match
+                    specs.append((pattern_type, items, source_rule, None, normalized_text))
 
         return specs
+
+    def _is_digit_prefixed_title_hint(self, title_hint: Optional[str]) -> bool:
+        """Return True when a title hint starts like a numbered section heading."""
+        if not title_hint:
+            return False
+        return bool(re.match(r"^\s*\d+\b", title_hint.strip()))
+
+    def _is_strong_schema_row_title_hint(self, title_hint: Optional[str]) -> bool:
+        """Return True when a schema-row title hint looks like a real field name."""
+        if not title_hint:
+            return False
+
+        stripped = title_hint.strip()
+        if not stripped or self._is_digit_prefixed_title_hint(stripped):
+            return False
+
+        lowered = stripped.lower()
+        if " " in stripped and "_" not in stripped:
+            return False
+
+        field_keywords = (
+            "level",
+            "state",
+            "status",
+            "type",
+            "format",
+            "mode",
+            "result",
+            "auth",
+            "client",
+            "device",
+            "passwd",
+            "risk",
+            "event",
+            "等级",
+            "状态",
+            "类型",
+            "格式",
+            "方式",
+            "模式",
+            "结果",
+        )
+        return any(keyword in lowered or keyword in stripped for keyword in field_keywords)
+
+    def _prune_noisy_specs(
+        self,
+        node: TextNode,
+        specs: List[Tuple[str, List[EnumItem], str, Optional[str], str]],
+    ) -> List[Tuple[str, List[EnumItem], str, Optional[str], str]]:
+        """Drop weak page-title numeric specs when a stronger schema-row field exists."""
+        has_strong_schema_row = any(
+            pattern_type == "schema_row_enum" and self._is_strong_schema_row_title_hint(title_hint)
+            for pattern_type, _items, _source_rule, title_hint, _candidate_text in specs
+        )
+        if not has_strong_schema_row:
+            return specs
+
+        filtered_specs = [
+            spec
+            for spec in specs
+            if not (
+                spec[0] == "numeric_enum"
+                and self._is_digit_prefixed_title_hint(spec[3] or self._extract_title_hint(node))
+            )
+        ]
+        return filtered_specs or specs
 
     def detect_node(self, node: TextNode) -> Optional[EnumCandidate]:
         """Inspect a single node and return an enum candidate when rules match."""
@@ -923,7 +1727,7 @@ class EnumDetector:
         if not normalized_text:
             return None
 
-        specs = self._detect_candidate_specs(node, normalized_text)
+        specs = self._prune_noisy_specs(node, self._detect_candidate_specs(node, normalized_text))
         if not specs:
             return None
 
@@ -932,7 +1736,15 @@ class EnumDetector:
         title_hint = self._extract_title_hint(node)
         if pattern_type == "numeric_enum" and self._should_reject_temporal_numeric_candidate(items):
             return None
-        if not self._looks_like_enum_section(node, normalized_text, items, pattern_type):
+        if pattern_type == "schema_row_enum" and self._looks_like_noise_schema_value_list(items):
+            return None
+        if not self._looks_like_enum_section(
+            node,
+            normalized_text,
+            items,
+            pattern_type,
+            title_hint_override=title_hint_override,
+        ):
             return None
         confidence = self._score_candidate(
             node=node,
@@ -974,11 +1786,20 @@ class EnumDetector:
             if not normalized_text:
                 continue
 
-            for pattern_type, items, source_rule, title_hint_override, candidate_text_override in self._detect_candidate_specs(node, normalized_text):
+            specs = self._prune_noisy_specs(node, self._detect_candidate_specs(node, normalized_text))
+            for pattern_type, items, source_rule, title_hint_override, candidate_text_override in specs:
                 filtered_items = self._filter_items(items)
                 if pattern_type == "numeric_enum" and self._should_reject_temporal_numeric_candidate(filtered_items):
                     continue
-                if not self._looks_like_enum_section(node, normalized_text, filtered_items, pattern_type):
+                if pattern_type == "schema_row_enum" and self._looks_like_noise_schema_value_list(filtered_items):
+                    continue
+                if not self._looks_like_enum_section(
+                    node,
+                    normalized_text,
+                    filtered_items,
+                    pattern_type,
+                    title_hint_override=title_hint_override,
+                ):
                     continue
                 confidence = self._score_candidate(
                     node=node,
@@ -1012,7 +1833,51 @@ class EnumDetector:
                 )
                 candidates.append(candidate)
 
-        return self._dedupe_candidates(candidates)
+        candidates.extend(self._detect_cross_node_schema_candidates(collection))
+
+        combined_text = self.normalize_candidate_text("\n".join(node.text for node in collection.nodes))
+        status_code_specs = self._detect_status_code_table_enums(combined_text, node=collection.nodes[0] if collection.nodes else None)
+        for items, title_hint, candidate_text in status_code_specs:
+            filtered_items = self._filter_items(items)
+            if not filtered_items:
+                continue
+            representative_node = next(
+                (
+                    node
+                    for node in collection.nodes
+                    if "返回码" in node.text or "状态码含义" in node.text
+                ),
+                collection.nodes[0] if collection.nodes else None,
+            )
+            if representative_node is None:
+                continue
+            confidence = self._score_candidate(
+                node=representative_node,
+                items=filtered_items,
+                pattern_type="numeric_enum",
+            )
+            if not self._passes_filters(filtered_items, confidence):
+                continue
+            if not self._looks_like_enum_section(
+                representative_node,
+                candidate_text,
+                filtered_items,
+                "numeric_enum",
+                title_hint_override=title_hint,
+            ):
+                continue
+            candidate = self._build_candidate(
+                node=representative_node,
+                normalized_text=candidate_text,
+                pattern_type="numeric_enum",
+                items=filtered_items,
+                confidence=confidence,
+                title_hint=title_hint,
+            )
+            candidates.append(candidate)
+
+        candidates = self._dedupe_candidates(candidates)
+        return self._prune_redundant_page_title_candidates(candidates)
 
     def save_candidates(self, candidates: List[EnumCandidate], path: str) -> None:
         """Save enum candidates to a JSON file for Stage 3 debugging."""

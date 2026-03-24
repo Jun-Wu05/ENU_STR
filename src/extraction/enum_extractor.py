@@ -3,20 +3,35 @@
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
-from llama_index.llms.openai_like import OpenAILike
 from ..detection.enum_models import EnumCandidate
+from ..llm_client import build_routed_openailike
 from .extraction_models import EnumExtraction, ExtractionConfig
 
 
 class EnumExtractor:
     """Build prompts and extract structured enums from Stage 3 candidates."""
 
-    def __init__(self, client=None, llm=None, config: Optional[ExtractionConfig] = None):
+    _STRUCTURED_FALLBACK_PATTERNS = {
+        "numeric_enum",
+        "schema_row_enum",
+        "table_enum",
+        "short_list_enum",
+        "keyvalue_enum",
+    }
+
+    def __init__(
+        self,
+        client=None,
+        llm=None,
+        config: Optional[ExtractionConfig] = None,
+        progress_callback: Optional[Callable[[dict[str, Any]], None]] = None,
+    ):
         """Initialize the extractor with an optional client or LlamaIndex LLM."""
         self.client = client
         self.config = config or ExtractionConfig()
+        self.progress_callback = progress_callback
         if client is not None:
             self.llm = llm
         elif llm is not None:
@@ -24,17 +39,26 @@ class EnumExtractor:
         else:
             self.llm = self._create_default_llm()
 
-    def _create_default_llm(self) -> Optional[OpenAILike]:
-        """Create a default OpenAILike LLM when config and environment allow it."""
+    def _emit_progress(self, payload: Dict[str, Any]) -> None:
+        """Emit a best-effort progress payload for UI or CLI consumers."""
+        if self.progress_callback is None:
+            return
+        try:
+            self.progress_callback(payload)
+        except Exception:
+            return
+
+    def _create_default_llm(self) -> Optional[object]:
+        """Create a routed OpenAILike LLM when config and environment allow it."""
         if not self.config.use_llamaindex_openai_like:
             return None
-        if not self.config.api_base or not self.config.api_key or not self.config.model_name:
+        if not self.config.api_key:
             return None
 
-        return OpenAILike(
-            api_base=self.config.api_base,
+        return build_routed_openailike(
             api_key=self.config.api_key,
-            model=self.config.model_name,
+            endpoints=self.config.llm_routes,
+            status_callback=self._emit_progress,
             is_chat_model=self.config.is_chat_model,
             is_function_calling_model=self.config.is_function_calling_model,
             context_window=self.config.context_window,
@@ -62,6 +86,58 @@ class EnumExtractor:
             "confidence": candidate.confidence,
             "metadata": candidate.metadata,
         }
+
+    def _candidate_supports_fallback(self, candidate: EnumCandidate) -> bool:
+        """Return True when the detector output is structured enough for a rule fallback."""
+        return (
+            candidate.pattern_type in self._STRUCTURED_FALLBACK_PATTERNS
+            and len(candidate.items) >= self.config.min_mapping_size
+        )
+
+    def _mapping_is_identity(self, mapping: Dict[str, str]) -> bool:
+        """Return True when every mapping entry is a trivial self-mapping."""
+        if not mapping:
+            return False
+        return all(
+            str(key).strip().lower() == str(value).strip().lower()
+            for key, value in mapping.items()
+        )
+
+    def _build_fallback_extraction(
+        self,
+        candidate: EnumCandidate,
+        *,
+        reason: str = "llm_unavailable_or_failed",
+        raw_response: str = "",
+    ) -> Optional[EnumExtraction]:
+        """Build a deterministic extraction from a structured candidate."""
+        if not self._candidate_supports_fallback(candidate):
+            return None
+
+        mapping = self._validate_mapping(
+            {item.key: item.value for item in candidate.items}
+        )
+        if mapping is None:
+            return None
+
+        field = self._infer_field(candidate, candidate.title_hint)
+        return EnumExtraction(
+            candidate_id=candidate.candidate_id,
+            field=field,
+            mapping=mapping,
+            pattern_type=candidate.pattern_type,
+            source_text=candidate.text,
+            title_hint=candidate.title_hint,
+            confidence=min(0.85, max(0.55, candidate.confidence - 0.05)),
+            metadata={
+                **candidate.metadata,
+                "extractor_model": "rule_fallback",
+                "llm_backend": "rule_fallback",
+                "raw_response": raw_response,
+                "fallback_reason": reason,
+                "extraction_mode": "rule_fallback",
+            },
+        )
 
     def build_prompt(self, candidate: EnumCandidate) -> str:
         """Build a stable extraction prompt from normalized candidate context."""
@@ -98,16 +174,24 @@ class EnumExtractor:
         if self.client is None and self.llm is None:
             return None
 
-        if self.client is not None and callable(self.client):
-            response = self.client(prompt)
-        elif self.client is not None and hasattr(self.client, "generate") and callable(self.client.generate):
-            response = self.client.generate(prompt)
-        elif self.llm is not None:
-            response = self.llm.complete(prompt)
-        else:
-            raise TypeError(
-                "client must be callable or provide generate(prompt), or a valid LlamaIndex llm must be available"
-            )
+        try:
+            if self.client is not None and callable(self.client):
+                response = self.client(prompt)
+            elif self.client is not None and hasattr(self.client, "generate") and callable(self.client.generate):
+                response = self.client.generate(prompt)
+            elif self.llm is not None and hasattr(self.llm, "complete_with_validation"):
+                response = self.llm.complete_with_validation(
+                    prompt,
+                    validator=self._is_parseable_response,
+                )
+            elif self.llm is not None:
+                response = self.llm.complete(prompt)
+            else:
+                raise TypeError(
+                    "client must be callable or provide generate(prompt), or a valid LlamaIndex llm must be available"
+                )
+        except Exception:
+            return None
 
         if isinstance(response, dict):
             if "text" in response and response["text"] is not None:
@@ -123,6 +207,13 @@ class EnumExtractor:
             return str(response.text)
 
         return str(response)
+
+    def _is_parseable_response(self, raw_text: str) -> bool:
+        """Validate whether a provider response can be parsed into enum JSON."""
+        payload = self._parse_response_payload(raw_text)
+        if payload is None:
+            return False
+        return self._validate_mapping(payload.get("mapping")) is not None
 
     def _extract_json_text(self, raw_text: str) -> Optional[str]:
         """Extract JSON text from a raw client response.
@@ -166,13 +257,32 @@ class EnumExtractor:
         parsed_field: Optional[str],
     ) -> str:
         """Infer a field name using the agreed minimal fallback order."""
-        if parsed_field and parsed_field.strip():
-            return parsed_field.strip()
         if candidate.title_hint and candidate.title_hint.strip():
             return candidate.title_hint.strip()
+        if parsed_field and parsed_field.strip():
+            return parsed_field.strip()
         if candidate.parent_id and candidate.parent_id.strip():
             return candidate.parent_id.strip()
         return "unknown_field"
+
+    def _mapping_looks_like_position_labels(
+        self,
+        mapping: Dict[str, str],
+        candidate: EnumCandidate,
+    ) -> bool:
+        """Detect LLM outputs that replaced identity table values with synthetic 1..N keys."""
+        candidate_keys = [str(item.key).strip() for item in candidate.items if str(item.key).strip()]
+        mapping_keys = [str(key).strip() for key in mapping.keys() if str(key).strip()]
+        if not candidate_keys or not mapping_keys or len(candidate_keys) != len(mapping_keys):
+            return False
+
+        if not all(key == str(index) for index, key in enumerate(mapping_keys, start=1)):
+            return False
+
+        if any(key == str(index) for index, key in enumerate(candidate_keys, start=1)):
+            return False
+
+        return True
 
     def _validate_mapping(self, mapping: Any) -> Optional[Dict[str, str]]:
         """Validate and normalize an extracted mapping dictionary."""
@@ -212,22 +322,37 @@ class EnumExtractor:
         raw_response: str,
     ) -> Dict[str, Any]:
         """Build a compact metadata payload for Stage 4 debugging."""
+        backend_name = "none"
+        backend_model = self.config.model_name
+        backend_base = self.config.api_base
+        backend_priority = None
+        backend_timeout = None
+        backend_max_retries = None
+        if self.client is not None:
+            backend_name = "custom_client"
+        elif self.llm is not None:
+            backend_name = getattr(self.llm, "selected_endpoint_name", None) or "openai_like"
+            backend_model = getattr(self.llm, "selected_model_name", None) or backend_model
+            backend_base = getattr(self.llm, "selected_api_base", None) or backend_base
+            backend_priority = getattr(self.llm, "selected_priority", None)
+            backend_timeout = getattr(self.llm, "selected_timeout", None)
+            backend_max_retries = getattr(self.llm, "selected_max_retries", None)
+        route_attempt_history = getattr(self.llm, "route_attempt_history", None)
         return {
-            "extractor_model": self.config.model_name,
+            "extractor_model": backend_model,
+            "extractor_api_base": backend_base,
             "prompt_version": self.config.prompt_version,
-            "llm_backend": (
-                "openai_like"
-                if self.llm is not None and self.client is None
-                else "custom_client"
-                if self.client is not None
-                else "none"
-            ),
+            "llm_backend": backend_name,
+            "llm_provider_priority": backend_priority,
+            "llm_provider_timeout": backend_timeout,
+            "llm_provider_max_retries": backend_max_retries,
             "candidate_metadata": candidate.metadata,
             "page_number": candidate.page_number,
             "file_path": candidate.file_path,
             "file_type": candidate.file_type,
             "parent_id": candidate.parent_id,
             "raw_response": raw_response,
+            "llm_route_attempt_history": route_attempt_history,
         }
 
     def _extraction_to_dict(self, extraction: EnumExtraction) -> Dict[str, Any]:
@@ -245,48 +370,98 @@ class EnumExtractor:
 
     def extract_candidate(self, candidate: EnumCandidate) -> Optional[EnumExtraction]:
         """Extract a single enum candidate when a client is available."""
-        if self.client is None and self.llm is None:
-            return None
+        raw_response: Optional[str] = None
+        if self.client is not None or self.llm is not None:
+            prompt = self.build_prompt(candidate)
+            raw_response = self._invoke_client(prompt)
+            if raw_response:
+                payload = self._parse_response_payload(raw_response)
+                if payload is not None:
+                    mapping = self._validate_mapping(payload.get("mapping"))
+                    if mapping is not None:
+                        if (
+                            candidate.pattern_type == "schema_row_enum"
+                            and self._mapping_is_identity(mapping)
+                        ):
+                            fallback = self._build_fallback_extraction(
+                                candidate,
+                                reason="llm_mapping_identity_fallback",
+                                raw_response=raw_response,
+                            )
+                            if fallback is not None:
+                                return fallback
+                        if (
+                            candidate.pattern_type == "schema_row_enum"
+                            and self._mapping_looks_like_position_labels(mapping, candidate)
+                        ):
+                            fallback = self._build_fallback_extraction(
+                                candidate,
+                                reason="llm_mapping_position_fallback",
+                                raw_response=raw_response,
+                            )
+                            if fallback is not None:
+                                return fallback
+                        parsed_field = payload.get("field")
+                        field = self._infer_field(candidate, parsed_field)
+                        confidence = self._compute_extraction_confidence(
+                            candidate=candidate,
+                            mapping=mapping,
+                            field_from_response=bool(parsed_field and str(parsed_field).strip()),
+                        )
+                        return EnumExtraction(
+                            candidate_id=candidate.candidate_id,
+                            field=field,
+                            mapping=mapping,
+                            pattern_type=candidate.pattern_type,
+                            source_text=candidate.text,
+                            title_hint=candidate.title_hint,
+                            confidence=confidence,
+                            metadata={
+                                **self._build_extraction_metadata(candidate, raw_response),
+                                "extraction_mode": "llm",
+                            },
+                        )
 
-        prompt = self.build_prompt(candidate)
-        raw_response = self._invoke_client(prompt)
-        if not raw_response:
-            return None
-
-        payload = self._parse_response_payload(raw_response)
-        if payload is None:
-            return None
-
-        mapping = self._validate_mapping(payload.get("mapping"))
-        if mapping is None:
-            return None
-
-        parsed_field = payload.get("field")
-        field = self._infer_field(candidate, parsed_field)
-        confidence = self._compute_extraction_confidence(
-            candidate=candidate,
-            mapping=mapping,
-            field_from_response=bool(parsed_field and str(parsed_field).strip()),
+        fallback = self._build_fallback_extraction(
+            candidate,
+            reason="llm_unavailable_or_failed",
+            raw_response=raw_response or "",
         )
-        return EnumExtraction(
-            candidate_id=candidate.candidate_id,
-            field=field,
-            mapping=mapping,
-            pattern_type=candidate.pattern_type,
-            source_text=candidate.text,
-            title_hint=candidate.title_hint,
-            confidence=confidence,
-            metadata=self._build_extraction_metadata(candidate, raw_response),
-        )
+        if fallback is not None:
+            return fallback
+
+        return None
 
     def extract_collection(self, candidates: List[EnumCandidate]) -> List[EnumExtraction]:
         """Extract all candidates, keep non-empty results, and return stable order."""
         results: List[EnumExtraction] = []
+        total_candidates = len(candidates)
 
-        for candidate in candidates:
+        for index, candidate in enumerate(candidates, start=1):
+            self._emit_progress(
+                {
+                    "type": "extraction_candidate_started",
+                    "candidate_id": candidate.candidate_id,
+                    "title_hint": candidate.title_hint,
+                    "pattern_type": candidate.pattern_type,
+                    "candidate_index": index,
+                    "candidate_total": total_candidates,
+                }
+            )
             extraction = self.extract_candidate(candidate)
             if extraction is not None:
                 results.append(extraction)
+            self._emit_progress(
+                {
+                    "type": "extraction_candidate_finished",
+                    "candidate_id": candidate.candidate_id,
+                    "title_hint": candidate.title_hint,
+                    "pattern_type": candidate.pattern_type,
+                    "candidate_index": index,
+                    "candidate_total": total_candidates,
+                    "status": "extracted" if extraction is not None else "skipped",
+                }
+            )
 
         return sorted(
             results,

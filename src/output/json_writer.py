@@ -19,9 +19,8 @@ class JsonWriter:
         """Convert validated enums to the final JSON payload."""
         return [
             {
-                "field": enum.field,
-                "mapping": enum.mapping,
-                "confidence": enum.confidence,
+                "orikey": enum.field,
+                "data": enum.mapping,
             }
             for enum in enums
         ]

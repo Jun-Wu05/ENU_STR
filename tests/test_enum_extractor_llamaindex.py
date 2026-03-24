@@ -29,13 +29,42 @@ def make_candidate() -> EnumCandidate:
 
 
 class TestEnumExtractorLlamaIndex:
-    """Tests for default OpenAILike creation and prompt invocation."""
+    """Tests for default routed OpenAILike creation and prompt invocation."""
 
-    @patch("src.extraction.enum_extractor.OpenAILike")
-    def test_creates_default_openailike_from_config_and_calls_complete(self, mock_openailike):
+    def test_extract_candidate_records_selected_provider_metadata(self):
         candidate = make_candidate()
-        llm_instance = mock_openailike.return_value
-        llm_instance.complete.return_value = type(
+
+        class RoutedStub:
+            selected_endpoint_name = "backup_provider"
+            selected_api_base = "https://backup.example.test/v1"
+            selected_model_name = "backup-model"
+            selected_priority = 50
+            selected_timeout = 30.0
+            selected_max_retries = 1
+
+            def complete_with_validation(self, prompt, validator=None):
+                return '{"field":"risk_level","mapping":{"1":"低危","2":"中危"}}'
+
+        extractor = EnumExtractor(client=None, llm=RoutedStub())
+
+        result = extractor.extract_candidate(candidate)
+
+        assert isinstance(result, EnumExtraction)
+        assert result.metadata["llm_backend"] == "backup_provider"
+        assert result.metadata["extractor_model"] == "backup-model"
+        assert result.metadata["extractor_api_base"] == "https://backup.example.test/v1"
+        assert result.metadata["llm_provider_priority"] == 50
+        assert result.metadata["llm_provider_timeout"] == 30.0
+        assert result.metadata["llm_provider_max_retries"] == 1
+
+    @patch("src.extraction.enum_extractor.build_routed_openailike")
+    def test_creates_default_routed_openailike_from_config_and_calls_complete_with_validation(
+        self,
+        mock_builder,
+    ):
+        candidate = make_candidate()
+        llm_instance = mock_builder.return_value
+        llm_instance.complete_with_validation.return_value = type(
             "LLMResponse",
             (),
             {"text": '{"field":"risk_level","mapping":{"1":"低危","2":"中危"}}'},
@@ -49,25 +78,24 @@ class TestEnumExtractorLlamaIndex:
         extractor = EnumExtractor(client=None, config=config)
         result = extractor.extract_candidate(candidate)
 
-        mock_openailike.assert_called_once_with(
-            api_base="https://llm.example.test/v1",
+        mock_builder.assert_called_once_with(
             api_key="test-key",
-            model="test-model",
+            endpoints=config.llm_routes,
             is_chat_model=True,
             is_function_calling_model=False,
             context_window=16384,
             max_tokens=1024,
             temperature=0.0,
         )
-        llm_instance.complete.assert_called_once()
-        prompt = llm_instance.complete.call_args.args[0]
+        llm_instance.complete_with_validation.assert_called_once()
+        prompt = llm_instance.complete_with_validation.call_args.args[0]
         assert "Title Hint: 风险等级" in prompt
         assert "Pattern Type: numeric_enum" in prompt
         assert isinstance(result, EnumExtraction)
         assert result.field == "risk_level"
 
-    @patch("src.extraction.enum_extractor.OpenAILike")
-    def test_does_not_create_default_openailike_when_client_is_explicit(self, mock_openailike):
+    @patch("src.extraction.enum_extractor.build_routed_openailike")
+    def test_does_not_create_default_routed_openailike_when_client_is_explicit(self, mock_builder):
         candidate = make_candidate()
         calls = []
 
@@ -83,6 +111,6 @@ class TestEnumExtractorLlamaIndex:
         extractor = EnumExtractor(client=client, config=config)
         result = extractor.extract_candidate(candidate)
 
-        mock_openailike.assert_not_called()
+        mock_builder.assert_not_called()
         assert len(calls) == 1
         assert isinstance(result, EnumExtraction)

@@ -155,9 +155,8 @@ class TestDocumentWorkflowBasic:
         payload = json.loads((tmp_path / "enum_results.json").read_text(encoding="utf-8"))
         assert payload == [
             {
-                "field": "risk_level",
-                "mapping": {"1": "低危", "2": "中危"},
-                "confidence": 0.9,
+                "orikey": "risk_level",
+                "data": {"1": "低危", "2": "中危"},
             }
         ]
 
@@ -194,3 +193,49 @@ class TestDocumentWorkflowBasic:
         validated_payload = json.loads((tmp_path / "validated.json").read_text(encoding="utf-8"))
         assert validated_payload["count"] == 1
         assert validated_payload["items"][0]["field"] == "risk_level"
+
+    def test_run_emits_stage_progress_events_in_order(self, tmp_path):
+        events = []
+
+        workflow = DocumentWorkflow(
+            config=WorkflowConfig(
+                enable_extraction=True,
+                save_artifacts=False,
+                output_path=str(tmp_path / "enum_results.json"),
+            ),
+            loader=fake_loader,
+            cleaner=FakeCleaner(),
+            layout_analyzer=FakeLayoutAnalyzer(),
+            splitter=FakeSplitter(),
+            detector=FakeDetector(),
+            extractor=FakeExtractor(),
+            progress_callback=events.append,
+        )
+
+        async def run_workflow():
+            return await workflow.run(file_path="/docs/spec.pdf")
+
+        asyncio.run(run_workflow())
+
+        stage_started = [
+            event["stage_key"]
+            for event in events
+            if event["type"] == "workflow_stage_started"
+        ]
+        stage_finished = [
+            event["stage_key"]
+            for event in events
+            if event["type"] == "workflow_stage_finished"
+        ]
+
+        assert stage_started == [
+            "parse_document",
+            "clean_document",
+            "analyze_layout",
+            "split_structure",
+            "detect_candidates",
+            "extract_enums",
+            "validate_enums",
+            "write_results",
+        ]
+        assert stage_finished == stage_started

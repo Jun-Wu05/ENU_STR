@@ -1,5 +1,6 @@
 """Tests for Stage 4 extraction data models."""
 
+from src.config import DEFAULT_OPENAILIKE_ENDPOINT
 from src.extraction.extraction_models import EnumExtraction, ExtractionConfig
 
 
@@ -32,18 +33,18 @@ class TestExtractionConfig:
     """Tests for extraction runtime configuration."""
 
     def test_default_values_are_available(self, monkeypatch):
-        monkeypatch.delenv("ENU_LLM_API_BASE", raising=False)
         monkeypatch.delenv("ENU_LLM_API_KEY", raising=False)
-        monkeypatch.delenv("ENU_LLM_MODEL", raising=False)
+        monkeypatch.delenv("ENU_LLM_API_KEY_NVIDIA", raising=False)
 
         config = ExtractionConfig()
 
-        assert config.api_base == ""
+        assert config.api_base == DEFAULT_OPENAILIKE_ENDPOINT.api_base
         assert config.api_key == ""
-        assert config.model_name == "openai-like-model"
+        assert config.model_name == DEFAULT_OPENAILIKE_ENDPOINT.model_name
         assert config.use_llamaindex_openai_like is True
         assert config.min_mapping_size == 2
         assert config.prompt_version == "stage4_v1"
+        assert len(config.llm_routes) >= 1
 
     def test_custom_values_override_defaults(self):
         config = ExtractionConfig(
@@ -61,12 +62,11 @@ class TestExtractionConfig:
         assert config.prompt_version == "stage4_custom"
 
     def test_environment_defaults_are_loaded(self, monkeypatch):
-        monkeypatch.setenv("ENU_LLM_API_BASE", "https://llm.example.test/v1")
         monkeypatch.setenv("ENU_LLM_API_KEY", "env-key")
-        monkeypatch.setenv("ENU_LLM_MODEL", "env-model")
+        monkeypatch.setenv("ENU_LLM_API_KEY_NVIDIA", "env-nvidia-key")
 
         config = ExtractionConfig()
 
-        assert config.api_base == "https://llm.example.test/v1"
+        assert config.api_base == DEFAULT_OPENAILIKE_ENDPOINT.api_base
         assert config.api_key == "env-key"
-        assert config.model_name == "env-model"
+        assert config.model_name == DEFAULT_OPENAILIKE_ENDPOINT.model_name

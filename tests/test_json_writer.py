@@ -31,9 +31,8 @@ class TestJsonWriter:
 
         assert payload == [
             {
-                "field": "risk_level",
-                "mapping": {"1": "低危", "2": "中危"},
-                "confidence": 0.87,
+                "orikey": "risk_level",
+                "data": {"1": "低危", "2": "中危"},
             }
         ]
 
@@ -55,13 +54,11 @@ class TestJsonWriter:
         payload = json.loads(written_path.read_text(encoding="utf-8"))
         assert payload == [
             {
-                "field": "risk_level",
-                "mapping": {"1": "低危", "2": "中危"},
-                "confidence": 0.87,
+                "orikey": "risk_level",
+                "data": {"1": "低危", "2": "中危"},
             },
             {
-                "field": "severity_level",
-                "mapping": {"success": "成功", "failed": "失败"},
-                "confidence": 0.93,
+                "orikey": "severity_level",
+                "data": {"success": "成功", "failed": "失败"},
             },
         ]

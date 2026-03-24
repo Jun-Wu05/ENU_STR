@@ -68,7 +68,7 @@ class TestEnumExtractorParsing:
         assert isinstance(result, EnumExtraction)
         assert result.mapping == {"1": "低危", "2": "中危"}
 
-    def test_extract_candidate_returns_none_for_invalid_json(self):
+    def test_extract_candidate_uses_rule_fallback_for_invalid_json(self):
         candidate = make_candidate()
 
         def client(_prompt: str):
@@ -78,7 +78,10 @@ class TestEnumExtractorParsing:
 
         result = extractor.extract_candidate(candidate)
 
-        assert result is None
+        assert result is not None
+        assert result.field == "风险等级"
+        assert result.mapping == {"1": "低危", "2": "中危"}
+        assert result.metadata["fallback_reason"] == "llm_unavailable_or_failed"
 
     def test_extract_candidate_falls_back_when_field_is_missing(self):
         candidate = make_candidate()
@@ -93,7 +96,7 @@ class TestEnumExtractorParsing:
         assert isinstance(result, EnumExtraction)
         assert result.field == "风险等级"
 
-    def test_extract_candidate_rejects_invalid_mapping_or_too_few_items(self):
+    def test_extract_candidate_uses_rule_fallback_for_invalid_mapping_or_too_few_items(self):
         candidate = make_candidate()
 
         def bad_mapping_client(_prompt: str):
@@ -105,8 +108,10 @@ class TestEnumExtractorParsing:
         bad_mapping_result = EnumExtractor(client=bad_mapping_client).extract_candidate(candidate)
         too_small_result = EnumExtractor(client=too_small_client).extract_candidate(candidate)
 
-        assert bad_mapping_result is None
-        assert too_small_result is None
+        assert bad_mapping_result is not None
+        assert too_small_result is not None
+        assert bad_mapping_result.field == "风险等级"
+        assert too_small_result.field == "风险等级"
 
     def test_extract_collection_aggregates_multiple_successful_extractions(self):
         first = make_candidate()

@@ -49,7 +49,7 @@ class TestEnumExtractorBasic:
         assert "Source Text:" in prompt
         assert "风险等级：" in prompt
 
-    def test_extract_candidate_returns_none_without_client(self):
+    def test_extract_candidate_uses_rule_fallback_without_client(self):
         extractor = EnumExtractor(
             client=None,
             config=ExtractionConfig(use_llamaindex_openai_like=False),
@@ -58,7 +58,49 @@ class TestEnumExtractorBasic:
 
         result = extractor.extract_candidate(candidate)
 
-        assert result is None
+        assert result is not None
+        assert result.field == "风险等级"
+        assert result.mapping == {"1": "低危", "2": "中危"}
+        assert result.metadata["fallback_reason"] == "llm_unavailable_or_failed"
+        assert result.metadata["extraction_mode"] == "rule_fallback"
+
+    def test_extract_candidate_uses_rule_fallback_for_identity_schema_row_response(self):
+        candidate = EnumCandidate(
+            candidate_id="candidate_schema_1",
+            node_id="node_schema_1",
+            text="event_state string 事件状态 risky / ignored / processed",
+            pattern_type="schema_row_enum",
+            items=[
+                EnumItem(key="1", value="risky"),
+                EnumItem(key="2", value="ignored"),
+                EnumItem(key="3", value="processed"),
+            ],
+            page_number=1,
+            file_path="/docs/spec.docx",
+            file_type="docx",
+            parent_id="schema_section",
+            title_hint="event_state",
+            confidence=0.84,
+            metadata={"detector_version": "stage3_v1"},
+        )
+
+        def identity_client(_prompt: str):
+            return {
+                "text": (
+                    '{"field":"event_state","mapping":{'
+                    '"risky":"risky","ignored":"ignored","processed":"processed"}}'
+                )
+            }
+
+        extractor = EnumExtractor(client=identity_client)
+
+        result = extractor.extract_candidate(candidate)
+
+        assert result is not None
+        assert result.field == "event_state"
+        assert result.mapping == {"1": "risky", "2": "ignored", "3": "processed"}
+        assert result.metadata["fallback_reason"] == "llm_mapping_identity_fallback"
+        assert result.metadata["extraction_mode"] == "rule_fallback"
 
     def test_extract_collection_keeps_only_non_empty_results(self):
         class DummyExtractor(EnumExtractor):

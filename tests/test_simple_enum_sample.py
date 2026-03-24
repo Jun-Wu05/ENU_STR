@@ -50,12 +50,13 @@ def simple_enum_docx_tables():
 class TestSimpleEnumSample:
     """Regression checks for the smallest useful enum sample."""
 
-    def test_docx_sample_contains_only_the_three_core_enum_topics(self, simple_enum_candidate_haystacks):
+    def test_docx_sample_contains_the_three_core_enum_topics(self, simple_enum_candidate_haystacks):
         document_text = simple_enum_candidate_haystacks["document_text"]
 
-        assert "事件状态" in document_text
-        assert "数据格式" in document_text
-        assert "风险等级" in document_text
+        assert "1 事件状态" in document_text
+        assert "2 数据格式" in document_text
+        assert "3 事件枚举表" in document_text
+        assert "4 风险等级" in document_text
         assert "1：有风险" in document_text
         assert "1：JSON" in document_text
         assert "1：低危" in document_text
@@ -64,10 +65,12 @@ class TestSimpleEnumSample:
         candidate_texts = simple_enum_candidate_haystacks["candidate_texts"]
         joined = "\n".join(candidate_texts).lower()
 
-        assert candidate_texts
+        assert len(candidate_texts) >= 5
         assert any("事件状态" in text for text in candidate_texts)
         assert any("数据格式" in text for text in candidate_texts)
         assert any("风险等级" in text for text in candidate_texts)
+        assert any("event_level" in text for text in candidate_texts)
+        assert any("event_state" in text for text in candidate_texts)
         assert "version" not in joined
         assert "date" not in joined
         assert "schema" not in joined

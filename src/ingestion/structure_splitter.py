@@ -10,6 +10,21 @@ from .node_models import NodeCollection, TextNode
 class StructureSplitter:
     """基于结构将文档切分为节点。"""
 
+    _SEMANTIC_TITLE_KEYWORDS = (
+        "事件状态",
+        "风险等级",
+        "事件等级",
+        "数据格式",
+        "事件枚举表",
+        "状态",
+        "等级",
+        "格式",
+        "类型",
+        "方式",
+        "模式",
+        "级别",
+    )
+
     def __init__(
         self,
         chunk_size: int = 512,
@@ -33,6 +48,25 @@ class StructureSplitter:
         """
         content_hash = hashlib.md5(text.encode()).hexdigest()[:8]
         return f"node_{page_number}_{index}_{content_hash}"
+
+    def _is_token_char(self, char: str) -> bool:
+        """Return True when a character is part of an identifier-like token."""
+        return char.isalnum() or char == "_"
+
+    def _align_chunk_start(self, text: str, start: int, previous_start: int) -> int:
+        """Avoid starting a chunk in the middle of an identifier-like token."""
+        if start <= 0 or start >= len(text):
+            return start
+
+        aligned = start
+        if self._is_token_char(text[aligned - 1]) and self._is_token_char(text[aligned]):
+            while aligned > previous_start + 1 and self._is_token_char(text[aligned - 1]):
+                aligned -= 1
+
+        while aligned < len(text) and text[aligned] in " \t\r\n":
+            aligned += 1
+
+        return aligned
 
     def split_text(self, text: str) -> List[str]:
         """将文本切分为有重叠的块。
@@ -69,7 +103,10 @@ class StructureSplitter:
             if end >= len(text):
                 break
 
-            next_start = max(start + 1, end - self.chunk_overlap)
+            raw_next_start = max(start + 1, end - self.chunk_overlap)
+            next_start = self._align_chunk_start(text, raw_next_start, start)
+            if next_start <= start:
+                next_start = raw_next_start
             start = next_start
 
         return chunks
@@ -121,6 +158,7 @@ class StructureSplitter:
             or metadata.get("first_block_text")
             or section_text[:50]
         )
+        semantic_title = self._extract_semantic_title(parent_preview)
         parent_id = f"section_{page_number}_{hashlib.md5(parent_preview.encode()).hexdigest()[:8]}"
         chunks = self.split_text(section_text)
 
@@ -128,6 +166,8 @@ class StructureSplitter:
             chunk_metadata = dict(metadata)
             chunk_metadata["chunk_index"] = chunk_index
             chunk_metadata["chunk_count_hint"] = max(1, len(chunks))
+            if semantic_title:
+                chunk_metadata["semantic_title"] = semantic_title
             node = self.create_node(
                 chunk,
                 page_number,
@@ -139,6 +179,18 @@ class StructureSplitter:
             node_index += 1
 
         return node_index
+
+    def _extract_semantic_title(self, text: str) -> Optional[str]:
+        """从混合标题中提取更干净的语义标题。"""
+        stripped = text.strip()
+        if not stripped:
+            return None
+
+        for keyword in self._SEMANTIC_TITLE_KEYWORDS:
+            if keyword in stripped:
+                return keyword
+
+        return None
 
     def split_page(self, layout_page: LayoutPage) -> List[TextNode]:
         """将布局页面切分为节点。

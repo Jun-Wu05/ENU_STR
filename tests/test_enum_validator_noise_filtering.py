@@ -64,3 +64,68 @@ class TestEnumValidatorNoiseFiltering:
         )
 
         assert result is None
+
+    def test_rejects_overly_generic_output_fields(self):
+        validator = EnumValidator()
+
+        for field_name in ("state", "level", "类型", "状态"):
+            result = validator.validate_extraction(
+                make_extraction(
+                    field=field_name,
+                    title_hint=field_name,
+                    mapping={"1": "有风险", "2": "已处理"},
+                    source_text=f"{field_name}\n1：有风险\n2：已处理",
+                )
+            )
+
+            assert result is None
+
+    def test_keeps_specific_compound_fields(self):
+        validator = EnumValidator()
+
+        result = validator.validate_extraction(
+            make_extraction(
+                field="authType",
+                title_hint="authType",
+                mapping={"1": "口令认证", "2": "二维码认证"},
+                source_text="authType\n1：口令认证\n2：二维码认证",
+            )
+        )
+
+        assert result is not None
+        assert result.field == "authType"
+
+    def test_rejects_low_value_output_fields(self):
+        validator = EnumValidator()
+
+        for field_name in ("file_type", "复现方式", "EventTypeDistInfo", "14 奇安信集团"):
+            result = validator.validate_extraction(
+                make_extraction(
+                    field=field_name,
+                    title_hint=field_name,
+                    mapping={"1": "text", "2": "x-php"} if field_name == "file_type" else {"1": "统计 7 天内的数据", "2": "统计 30 天内的数据"},
+                    source_text=f"{field_name}\n1：A\n2：B",
+                )
+            )
+
+            assert result is None
+
+    def test_rejects_identity_platform_description_mapping(self):
+        validator = EnumValidator()
+
+        result = validator.validate_extraction(
+            make_extraction(
+                field="assettype",
+                title_hint="assettype",
+                pattern_type="schema_row_enum",
+                mapping={
+                    "细分资产": "细分资产",
+                    "操作系统主要分为": "操作系统主要分为",
+                    "Linux\\AIX\\HP": "Linux\\AIX\\HP",
+                    "Unix\\Windows": "Unix\\Windows",
+                },
+                source_text="assettype 资产类型 细分资产,操作系统主要分为\\nLinux\\AIX\\HP Unix\\Windows",
+            )
+        )
+
+        assert result is None

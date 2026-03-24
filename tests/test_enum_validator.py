@@ -58,7 +58,7 @@ class TestEnumValidator:
         assert too_high is None
         assert too_low is None
 
-    def test_validate_collection_deduplicates_and_keeps_highest_confidence(self):
+    def test_validate_collection_deduplicates_only_exact_same_raw_field_and_keeps_highest_confidence(self):
         validator = EnumValidator()
         extractions = [
             make_extraction(candidate_id="candidate_low", confidence=0.41),
@@ -77,6 +77,7 @@ class TestEnumValidator:
         risk_level = next(item for item in result if item.field == "risk_level")
         assert risk_level.candidate_id == "candidate_high"
         assert risk_level.confidence == 0.92
+        assert next(item for item in result if item.field == "severity_level").mapping == {"1": "低", "2": "高"}
 
     def test_validate_extraction_normalizes_mapping_and_drops_empty_pairs(self):
         validator = EnumValidator()

@@ -56,13 +56,12 @@ class TestEndToEndWorkflow:
 
         assert result
         assert isinstance(result[0], ValidatedEnum)
-        assert result[0].field == "risk_level"
+        assert result[0].field == "风险等级"
         assert result[0].mapping == {"1": "低危", "2": "中危"}
         final_payload = json.loads(output_path.read_text(encoding="utf-8"))
         assert final_payload == [
             {
-                "field": "risk_level",
-                "mapping": {"1": "低危", "2": "中危"},
-                "confidence": result[0].confidence,
+                "orikey": "风险等级",
+                "data": {"1": "低危", "2": "中危"},
             }
         ]

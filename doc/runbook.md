@@ -28,6 +28,36 @@ python main.py data\word_long.pdf --save-artifacts --output-path artifacts\enum_
 python main.py data\word_short.pdf --disable-extraction --save-artifacts
 ```
 
+5. 测试短 PDF
+
+```powershell
+python main.py data\word_short.pdf --save-artifacts
+```
+
+6. 测试长 PDF
+
+```powershell
+python main.py data\word_long.pdf --save-artifacts --output-path artifacts\enum_results.json
+```
+
+7. 测试简单 DOCX
+
+```powershell
+python main.py data\simple_enum_sample.docx --save-artifacts --output-path artifacts\enum_results.json
+```
+
+8. 测试附录枚举 DOCX
+
+```powershell
+python main.py "data\附录枚举值测试.docx" --save-artifacts --output-path artifacts\appendix_results.json
+```
+
+9. 关闭进度输出
+
+```powershell
+python main.py data\word_short.pdf --save-artifacts --no-progress
+```
+
 ## `artifacts/` 说明
 
 - `parsed.json`：原始解析结果。
@@ -42,6 +72,7 @@ python main.py data\word_short.pdf --disable-extraction --save-artifacts
 ## 常见排障
 
 - 如果 `Validated Enums: 0`，先检查是否加了 `--disable-extraction`。
-- 如果 LLM 不生效，先确认根目录 `.env` 或系统环境变量里的 `ENU_LLM_API_BASE`、`ENU_LLM_API_KEY`、`ENU_LLM_MODEL`。
+- 如果 LLM 不生效，先确认根目录 `.env` 或系统环境变量里的 `ENU_LLM_API_KEY`、`ENU_LLM_API_KEY_NVIDIA` 等 provider key。
 - 如果 DOCX 解析失败，先确认依赖已安装，尤其是 `python-docx` 和 `docx2txt`。
+- 如果输入文件是 `.doc`，当前版本不支持；请先转换成 `.docx` 或 PDF。
 - 如果结果里噪声太多，优先看 `artifacts/enum_candidates.json`，问题通常出在 Stage 3，而不是最终输出。

@@ -208,6 +208,7 @@ class TextCleaner:
             r"^第[一二三四五六七八九十\d]+",  # 第X章
             r"^chapter\s",  # Chapter
             r"^#",  # Markdown 标题
+            r"^(?:\d+\s*)?(?:事件状态|风险等级|事件等级|数据格式|事件枚举表|状态|等级|格式|类型|方式|模式|级别)\b",
         ]
         for pattern in patterns:
             if re.match(pattern, line, re.IGNORECASE):

@@ -46,6 +46,16 @@ class TestStructureSplitter:
         assert chunks[-1].endswith("xyz")
         assert "".join(chunks).endswith("xyz")
 
+    def test_split_text_does_not_start_next_chunk_mid_identifier(self):
+        splitter = StructureSplitter(chunk_size=38, chunk_overlap=10, min_chunk_size=10)
+
+        text = "aaaaa bbbbb ccccc ddddd event_state fffff ggggg hhhhh"
+        chunks = splitter.split_text(text)
+
+        assert len(chunks) > 1
+        assert chunks[1].startswith("event_state")
+        assert not chunks[1].startswith("vent_state")
+
     def test_split_document_propagates_file_metadata_and_page_numbers(self):
         splitter = StructureSplitter(chunk_size=100, chunk_overlap=0, min_chunk_size=1)
         document = make_layout_document(
@@ -82,4 +92,3 @@ class TestStructureSplitter:
         combined = "".join(node.text for node in collection.nodes)
 
         assert "xyz" in combined
-

@@ -67,6 +67,15 @@ class TestWorkflowRunner:
         assert result[0].mapping == {"1": "低危", "2": "中危"}
         assert FakeWorkflow.run_calls == ["/docs/spec.pdf"]
 
+    @patch("src.workflow.workflow_runner.DocumentWorkflow", FakeWorkflow)
+    def test_run_document_workflow_passes_progress_callback(self):
+        FakeWorkflow.run_calls = []
+        progress_callback = lambda payload: payload
+
+        run_document_workflow("/docs/spec.pdf", progress_callback=progress_callback)
+
+        assert FakeWorkflow.init_args[1]["progress_callback"] is progress_callback
+
 
 class TestRunWorkflowCli:
     """Minimal smoke tests for the CLI layer."""

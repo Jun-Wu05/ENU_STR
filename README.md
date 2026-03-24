@@ -26,10 +26,12 @@ pip install -r requirements.txt
 
 3. 配置 LLM（OpenAI-compatible，例如捷荣模型）：
 ```powershell
-$env:ENU_LLM_API_BASE="https://your-endpoint/v1"
 $env:ENU_LLM_API_KEY="your-api-key"
-$env:ENU_LLM_MODEL="your-model-name"
+$env:ENU_LLM_API_KEY_NVIDIA="your-nvidia-api-key"
 ```
+
+不同 provider 的 `base_url`、`model` 和 `priority` 都写在 Python 里，`.env` 里只放 key。  
+如果你要加备用 provider，通常只需要再补一个类似 `ENU_LLM_API_KEY_XXX` 的 key。
 
 4. 跑一个样例：
 ```powershell
@@ -54,9 +56,17 @@ python main.py data\word_short.pdf --save-artifacts
 python -m pytest -q
 ```
 
-只跑一个样例：
+只跑 Stage 1-3 冒烟：
 ```powershell
 python main.py data\word_short.pdf --disable-extraction --save-artifacts
+```
+
+测试常用样例：
+```powershell
+python main.py data\word_short.pdf --save-artifacts
+python main.py data\word_long.pdf --save-artifacts --output-path artifacts\enum_results.json
+python main.py data\simple_enum_sample.docx --save-artifacts --output-path artifacts\enum_results.json
+python main.py "data\附录枚举值测试.docx" --save-artifacts --output-path artifacts\appendix_results.json
 ```
 
 ## 文档
